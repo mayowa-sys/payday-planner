@@ -1,13 +1,14 @@
 // The planning team: a coordinator and three specialists sharing one Meko datapack.
 //
 // - What the household says becomes facts (model extraction, checked in code).
-// - Each fact is written by the specialist that owns it (bills, debt, savings),
-//   then promoted to shared memory so every agent plans from the same picture.
-// - Each specialist also keeps private working notes that other agents don't see.
+// - Each fact is written to the household's Meko memory by the specialist that
+//   owns it (bills, debt, savings); every agent plans from the same memory.
+// - Specialists also leave working notes (what they pushed for and why).
 // - The coordinator rebuilds the profile from memory, funds the month in code,
 //   stores the plan as an artifact and records a decision trace for every line.
 // - Closing a month writes what was paid back to memory, so the next session
-//   starts from where this one ended.
+//   starts from where this one ended, and promotes a summary of the month into
+//   the datapack's knowledge as household history.
 
 import type { ContextHits, ContextStore, Memory } from './meko.js';
 import { EXTRACT_SYSTEM, type Llm, parseFacts } from './llm.js';
@@ -74,28 +75,37 @@ export class Planner {
     private readonly household: string,
     private readonly llm: Llm | null = null,
     private readonly today: () => string = () => new Date().toISOString().slice(0, 10),
+    /** Keeps one demo run's memories apart from earlier runs in the same datapack. */
+    readonly run: string = Date.now().toString(36),
   ) {}
 
   async startSession(number: number, month: string, title: string): Promise<Session> {
-    const id = `${this.household}-session-${number}`;
+    const id = `${this.household}-${this.run}-session-${number}`;
     const conversationId = await this.store.createConversation({ agentId: 'coordinator', sessionId: id, title });
     return { number, id, conversationId, month, title };
   }
 
   /** What the team already knows that bears on this message: memory carrying over between sessions. */
   async recall(session: Session, query: string): Promise<ContextHits> {
-    const hits = await this.store.contextSearch({ query, agentId: 'coordinator', conversationId: session.conversationId, limit: 12 });
-    // A fact that a later memory replaced is history, not what's true now.
-    const current = new Set<string>();
+    const hits = await this.store.contextSearch({ query, agentId: 'coordinator', conversationId: session.conversationId, limit: 20 });
+    // Search finds the topic; show what's true now. A hit on a fact that a later
+    // memory replaced (or that isn't indexed yet) is swapped for the current one.
+    const working = await this.workingMemory();
+    const keyOf = (m: Memory) => (typeof m.metadata?.key === 'string' ? m.metadata.key : m.id);
+    const current = new Map<string, Memory>();
+    for (const m of working) current.set(keyOf(m), m);
+    const ended = new Set(working.flatMap((m) => (m.metadata?.fact as { kind?: string; value?: { key?: string } } | undefined)?.kind === 'ended' ? [String((m.metadata!.fact as { value: { key: string } }).value.key)] : []));
     const seen = new Set<string>();
-    for (const m of [...(await this.memories())].reverse()) {
-      const key = typeof m.metadata?.key === 'string' ? m.metadata.key : m.id;
-      if (!seen.has(key)) {
-        seen.add(key);
-        current.add(m.id);
-      }
+    const memory: Memory[] = [];
+    for (const hit of hits.memory) {
+      if (hit.metadata?.run !== this.run) continue;
+      const key = keyOf(hit);
+      const now = current.get(key);
+      if (!now || seen.has(key) || ended.has(key) || now.metadata?.fact && (now.metadata.fact as { kind: string }).kind === 'ended') continue;
+      seen.add(key);
+      memory.push({ ...now, score: hit.score });
     }
-    return { ...hits, memory: hits.memory.filter((m) => current.has(m.id) || m.metadata?.app !== 'payday-planner').slice(0, 6) };
+    return { ...hits, memory: memory.slice(0, 6) };
   }
 
   /**
@@ -134,33 +144,44 @@ export class Planner {
     return parseFacts(reply.text);
   }
 
-  /** Each specialist writes the facts it owns, then shares them. */
+  /** Each specialist writes the facts it owns. */
   remember(session: Session, facts: FactValue[], said: string): Promise<Stored[]> {
     return this.rememberQuoted(session, facts.map((fact) => ({ fact, said })));
   }
 
   private async rememberQuoted(session: Session, quoted: { fact: FactValue; said: string }[]): Promise<Stored[]> {
-    const stored: Stored[] = [];
-    for (const { fact, said } of quoted) {
-      const agent = ownerOf(fact);
-      const { text, metadata } = factMemory(fact, said);
-      const memoryId = await this.store.addMemory({
-        text,
-        agentId: agent,
-        conversationId: session.conversationId,
-        metadata: { ...metadata, at: this.stamp(), session: session.number },
-      });
-      await this.store.promote({ memoryIds: [memoryId], agentId: agent, conversationId: session.conversationId });
-      stored.push({ agent, memoryId, text, fact });
-    }
-    return stored;
+    // Order comes from the stamp, so the writes can go to Meko in parallel.
+    return Promise.all(
+      quoted.map(async ({ fact, said }) => {
+        const agent = ownerOf(fact);
+        const { text, metadata } = factMemory(fact, said);
+        const memoryId = await this.store.addMemory({
+          text,
+          agentId: agent,
+          conversationId: session.conversationId,
+          metadata: { ...metadata, at: this.stamp(), session: session.number, run: this.run },
+        });
+        return { agent, memoryId, text, fact };
+      }),
+    );
   }
 
-  /** Every fact the team shares, oldest first. */
+  /** Every fact in this run's memory, oldest first. */
   async memories(): Promise<Memory[]> {
+    return (await this.workingMemory()).filter((m) => m.metadata?.app === 'payday-planner');
+  }
+
+  /** Facts and notes in this run's working memory, oldest first. */
+  async workingMemory(): Promise<Memory[]> {
     const all = await this.store.allMemories({ agentId: 'coordinator' });
     const at = (m: Memory) => Number(m.metadata?.at ?? 0);
-    return all.filter((m) => m.metadata?.app === 'payday-planner').sort((a, b) => at(a) - at(b));
+    return all.filter((m) => m.metadata?.run === this.run).sort((a, b) => at(a) - at(b));
+  }
+
+  /** Closed months, promoted to the datapack's knowledge. */
+  async history(): Promise<Memory[]> {
+    const all = await this.store.promotedMemories({});
+    return all.filter((m) => m.metadata?.run === this.run).sort((a, b) => Number(a.metadata?.at ?? 0) - Number(b.metadata?.at ?? 0));
   }
 
   async profile(): Promise<Profile> {
@@ -187,19 +208,19 @@ export class Planner {
       reasoning: plan.lines.map((l) => `${l.name}: ${l.why} [memories: ${l.sources.join(', ') || 'default'}]`).join('\n'),
       metadata: { app: 'payday-planner', month: plan.month, cashIn: plan.cashIn, shortfall: plan.shortfall, artifact },
     });
-    await this.privateNotes(session, profile, plan);
+    await this.workingNotes(session, profile, plan);
     return { plan, artifact };
   }
 
-  /** Working notes each specialist keeps to itself (not promoted): what it proposed and why. */
-  private async privateNotes(session: Session, profile: Profile, plan: Plan): Promise<void> {
+  /** Notes each specialist leaves for the team: what it pushed for and why. */
+  private async workingNotes(session: Session, profile: Profile, plan: Plan): Promise<void> {
     const target = extraDebtTarget(profile);
     const notes: [AgentId, string][] = [];
     if (target) notes.push(['debt-agent', `${plan.month}: ${target.lender} at ${target.monthlyRatePct}% a month is the loan to pay down first.`]);
     const behind = plan.lines.filter((l) => l.area === 'savings' && l.amount < l.wanted);
     if (behind.length) notes.push(['savings-agent', `${plan.month}: behind on ${behind.map((l) => `${l.name} (${naira(l.wanted - l.amount)} short)`).join(', ')}.`]);
     for (const [agentId, text] of notes) {
-      await this.store.addMemory({ text, agentId, conversationId: session.conversationId, metadata: { app: 'payday-planner-note', month: plan.month, at: this.stamp() } });
+      await this.store.addMemory({ text, agentId, conversationId: session.conversationId, metadata: { app: 'payday-planner-note', month: plan.month, at: this.stamp(), run: this.run } });
     }
   }
 
@@ -234,7 +255,17 @@ export class Planner {
         facts.push({ kind: 'debt', value: { ...stripSource(d), balance } });
       }
     }
-    return this.remember(session, facts, `${plan.month} closed: payments made as planned`);
+    const stored = await this.remember(session, facts, `${plan.month} closed: payments made as planned`);
+    // The month itself becomes history: a summary promoted into the datapack's knowledge.
+    const paid = plan.lines.filter((l) => l.amount > 0).map((l) => `${l.name} ${naira(l.amount)}`).join(', ');
+    const summaryId = await this.store.addMemory({
+      text: `${plan.month} closed for the ${this.household.replace(/-/g, ' ')}: ${naira(plan.cashIn)} counted in; paid ${paid}.${plan.shortfall ? ` Short by ${naira(plan.shortfall)}.` : ''}`,
+      agentId: 'coordinator',
+      conversationId: session.conversationId,
+      metadata: { app: 'payday-planner-history', month: plan.month, at: this.stamp(), run: this.run },
+    });
+    await this.store.promote({ memoryIds: [summaryId], agentId: 'coordinator', conversationId: session.conversationId });
+    return stored;
   }
 
   /** A what-if: the plan if these facts were true, without remembering them. */

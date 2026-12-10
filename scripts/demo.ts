@@ -7,7 +7,10 @@ import { naira } from '../src/profile.js';
 import { STORY } from '../src/story.js';
 
 const { store, label } = storeFromEnv(process.env);
-console.log(`Context store: ${label}\n`);
+console.log(`Context store: ${label}`);
+// Each demo run starts the household fresh (the demo datapack only holds synthetic data).
+if (process.env.MEKO_DATAPACK_ID === undefined || process.env.MEKO_DATAPACK_ID === '') await store.clear();
+console.log('');
 const planner = new Planner(store, HOUSEHOLD);
 
 for (const s of STORY) {

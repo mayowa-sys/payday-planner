@@ -5,8 +5,10 @@
   "type": "module",
   "description": "A household money planner that remembers: specialist agents share one Meko context for a Lagos family's bills, debts and goals.",
   "scripts": {
-    "dev": "tsx src/server.ts",
-    "demo": "tsx scripts/demo.ts",
+    "predev": "node -e \"require('fs').existsSync('.env')||require('fs').copyFileSync('.env.example','.env')\"",
+    "dev": "node --env-file=.env --import tsx src/server.ts",
+    "predemo": "npm run predev --silent",
+    "demo": "node --env-file=.env --import tsx scripts/demo.ts",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"
   },

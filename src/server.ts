@@ -58,6 +58,7 @@ async function api(path: string, body: Record<string, unknown>): Promise<unknown
       return { store: state.label, kind: state.store.kind, model: llm ? process.env.LLM_MODEL || 'default' : null, story: STORY, agents: AGENTS };
     case '/api/reset':
       state = fresh();
+      if (!process.env.MEKO_DATAPACK_ID) await state.store.clear();
       return { ok: true };
     case '/api/recall': {
       const s = await open(Number(body.session));
@@ -88,15 +89,9 @@ async function api(path: string, body: Record<string, unknown>): Promise<unknown
       if (!facts.length || facts.some((f) => f === null)) throw new HttpError(400, 'Each what-if fact must be valid.');
       return state.planner.whatIf(s.session.month, facts as NonNullable<(typeof facts)[number]>[]);
     }
-    case '/api/memory': {
-      // Everything Meko holds for the household, per agent: shared facts and private notes.
-      const out: Record<string, unknown[]> = {};
-      for (const agent of Object.keys(AGENTS)) {
-        const all = await state.store.allMemories({ agentId: agent });
-        out[agent] = all.filter((m) => String(m.metadata?.app ?? '').startsWith('payday-planner') && (m.agentId === agent || agent === 'coordinator'));
-      }
-      return out;
-    }
+    case '/api/memory':
+      // This run's working memory (facts and notes, with the agent that wrote each) and promoted history.
+      return { working: await state.planner.workingMemory(), history: await state.planner.history() };
     default:
       throw new HttpError(404, 'Not found.');
   }

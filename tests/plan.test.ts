@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { FIRST_SESSION, HOUSEHOLD } from '../src/household.js';
-import { MemoryStore } from '../src/meko.js';
+import { MemoryStore, tagged, untagged } from '../src/meko.js';
 import { compare, makePlan, monthsBetween } from '../src/plan.js';
 import { buildProfile, factMemory, type FactValue } from '../src/profile.js';
 
@@ -97,12 +97,20 @@ describe('plan', () => {
   });
 });
 
-describe('memory sharing (stand-in follows Meko rules)', () => {
-  it('keeps memories private until promoted', async () => {
+describe('stand-in follows Meko rules', () => {
+  it('keeps structured data in the text tag and moves promoted memories to knowledge', async () => {
     const store = new MemoryStore();
-    const id = await store.addMemory({ text: 'FairMoney charges 10% a month', agentId: 'debt-agent' });
-    expect(await store.searchMemory({ query: 'FairMoney', agentId: 'savings-agent' })).toHaveLength(0);
+    const id = await store.addMemory({ text: 'FairMoney charges 10% a month', agentId: 'debt-agent', metadata: { key: 'debt:fairmoney' } });
+    // Any agent can read working memory; agent_id records the author.
+    const seen = await store.searchMemory({ query: 'FairMoney', agentId: 'savings-agent' });
+    expect(seen[0]).toMatchObject({ text: 'FairMoney charges 10% a month', agentId: 'debt-agent', metadata: { key: 'debt:fairmoney' } });
     await store.promote({ memoryIds: [id], agentId: 'debt-agent' });
-    expect(await store.searchMemory({ query: 'FairMoney', agentId: 'savings-agent' })).toHaveLength(1);
+    expect(await store.searchMemory({ query: 'FairMoney', agentId: 'savings-agent' })).toHaveLength(0);
+    expect(await store.promotedMemories({})).toHaveLength(1);
+  });
+
+  it('round-trips tags and leaves untagged text alone', () => {
+    expect(untagged(tagged('Rent ₦1.8m (said (twice))', { a: 1 }))).toEqual({ text: 'Rent ₦1.8m (said (twice))', metadata: { a: 1 } });
+    expect(untagged('plain')).toEqual({ text: 'plain' });
   });
 });

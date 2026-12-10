@@ -1,14 +1,25 @@
 // The planner's only link to Meko: one MCP endpoint (streamable HTTP, JSON-RPC).
 //
-// Every agent reads and writes the household's context through `ContextStore`.
-// `MekoStore` talks to Meko Cloud or a local Meko; `MemoryStore` is an in-memory
-// stand-in with the same rules (memories start private to the agent that wrote
-// them; promoted memories are shared), used by tests and offline demos.
+// How Meko behaves (checked against Meko Cloud, Dec 2026):
+// - Every tool needs a conversation_id; memories belong to the datapack, so any
+//   agent in any conversation of the datapack can read them. agent_id records
+//   who wrote a memory.
+// - memory_add keeps the text exactly; memory_get_all does not return metadata.
+//   So structured data rides inside the text as a tag, ⟦pp:{...}⟧, which this
+//   module adds on write and strips on read. Callers only see clean text plus
+//   metadata.
+// - memory_promote moves memories out of working memory into the datapack's
+//   knowledge (listed with memory_get_all promoted=true). The planner promotes
+//   each closed month's summary there as household history.
+//
+// `MekoStore` talks to Meko; `MemoryStore` is an in-memory stand-in with the
+// same rules, for tests and offline demos.
 
 export interface Memory {
   id: string;
   text: string;
   agentId: string;
+  /** True once promoted to the datapack's knowledge. */
   shared: boolean;
   score?: number;
   metadata?: Record<string, unknown>;
@@ -24,17 +35,39 @@ export interface ContextStore {
   readonly kind: 'meko' | 'memory';
   addMemory(m: { text: string; agentId: string; conversationId?: string; metadata?: Record<string, unknown> }): Promise<string>;
   searchMemory(q: { query: string; agentId: string; conversationId?: string; limit?: number }): Promise<Memory[]>;
+  /** Working memory (not promoted), oldest first. */
   allMemories(q: { agentId: string; conversationId?: string }): Promise<Memory[]>;
+  /** Memories promoted to the datapack's knowledge, oldest first. */
+  promotedMemories(q: { conversationId?: string }): Promise<Memory[]>;
   promote(p: { memoryIds: string[]; agentId: string; conversationId?: string }): Promise<void>;
   contextSearch(q: { query: string; agentId: string; conversationId?: string; limit?: number }): Promise<ContextHits>;
   createConversation(c: { agentId: string; sessionId: string; title: string }): Promise<string>;
   addMessage(m: { conversationId: string; agentId: string; input: string; output: string; reasoning?: string; plan?: string; metadata?: Record<string, unknown> }): Promise<void>;
   putArtifact(a: { filename: string; content: string; contentType: string; agentId: string; conversationId?: string }): Promise<string>;
   trackTokens(t: { conversationId: string; name: string; model: string; inputTokens: number; outputTokens: number }): Promise<void>;
+  /** Empties the planner's own datapack's working memory (demo data only). */
+  clear(): Promise<void>;
 }
 
-// ---------------------------------------------------------------------------
-// Meko over MCP
+// --- Tags: structured data inside memory text -------------------------------
+
+const TAG = /\s*⟦pp:(\{.*\})⟧\s*$/s;
+
+export function tagged(text: string, metadata?: Record<string, unknown>): string {
+  return metadata && Object.keys(metadata).length ? `${text} ⟦pp:${JSON.stringify(metadata)}⟧` : text;
+}
+
+export function untagged(raw: string): { text: string; metadata?: Record<string, unknown> } {
+  const m = TAG.exec(raw);
+  if (!m) return { text: raw };
+  try {
+    return { text: raw.slice(0, m.index), metadata: JSON.parse(m[1]!) as Record<string, unknown> };
+  } catch {
+    return { text: raw };
+  }
+}
+
+// --- Meko over MCP ----------------------------------------------------------
 
 export class MekoError extends Error {
   constructor(message: string, readonly code?: string) {
@@ -42,35 +75,82 @@ export class MekoError extends Error {
   }
 }
 
+type Obj = Record<string, unknown>;
+type P<K extends keyof ContextStore> = ContextStore[K] extends (a: infer A) => unknown ? A : never;
+
 export class MekoStore implements ContextStore {
   readonly kind = 'meko' as const;
   private session: string | null = null;
   private nextId = 1;
+  private datapack: Promise<string> | null = null;
+  private fallbackConversation: Promise<string> | null = null;
 
+  /**
+   * @param datapackIdOrName a datapack id, or a name to find or create.
+   */
   constructor(
     private readonly url: string,
     private readonly apiKey: string,
-    private readonly datapackId?: string,
+    private readonly datapackIdOrName: string = 'payday-planner-demo',
     private readonly fetchImpl: typeof fetch = fetch,
   ) {}
 
-  /** Calls one Meko MCP tool and returns its result as JSON. */
-  async tool(name: string, args: Record<string, unknown>): Promise<Record<string, unknown>> {
+  /** Calls one Meko MCP tool in the planner's datapack and returns its result as JSON. */
+  async tool(name: string, args: Obj): Promise<Obj> {
+    const datapack_id = args.datapack_id ?? (await this.datapackId());
+    const conversation_id = args.conversation_id ?? (await this.conversation());
+    return this.raw(name, { ...args, datapack_id, conversation_id });
+  }
+
+  /** The datapack the planner writes to: found by name, created if missing. */
+  datapackId(): Promise<string> {
+    this.datapack ??= (async () => {
+      if (/^[0-9a-f-]{36}$/i.test(this.datapackIdOrName)) return this.datapackIdOrName;
+      // Finding the datapack needs a conversation too; open one in the default datapack.
+      const setup = await this.raw('conversation_create', { agent_id: 'coordinator', session_id: 'payday-planner-setup', title: 'Payday Planner: setup' });
+      const conversation_id = String(setup.id ?? setup.conversation_id);
+      const list = await this.raw('datapack_list', { query: this.datapackIdOrName, limit: 50, conversation_id });
+      const items = (Array.isArray(list) ? list : ((list.items ?? list.datapacks ?? list.results ?? []) as Obj[])) as Obj[];
+      const found = items.find((d) => d.datapack_name === this.datapackIdOrName || d.name === this.datapackIdOrName);
+      if (found) return String(found.datapack_id ?? found.id);
+      const made = await this.raw('datapack_create', { name: this.datapackIdOrName, description: 'Payday Planner: household memory for the ContextCon demo', conversation_id });
+      const id = made.datapack_id ?? made.id;
+      if (typeof id !== 'string') throw new MekoError('Meko did not return a datapack id.');
+      return id;
+    })();
+    this.datapack.catch(() => (this.datapack = null));
+    return this.datapack;
+  }
+
+  /** Meko needs a conversation for every call; reads outside a session use this one. */
+  private conversation(): Promise<string> {
+    this.fallbackConversation ??= this.createConversation({ agentId: 'coordinator', sessionId: 'payday-planner-reads', title: 'Payday Planner: reads outside a session' });
+    this.fallbackConversation.catch(() => (this.fallbackConversation = null));
+    return this.fallbackConversation;
+  }
+
+  private async raw(name: string, args: Obj): Promise<Obj> {
     if (!this.session) await this.initialize();
-    const withPack = this.datapackId && args.datapack_id === undefined ? { ...args, datapack_id: this.datapackId } : args;
-    const result = (await this.rpc('tools/call', { name, arguments: withPack })) as {
+    const clean = Object.fromEntries(Object.entries(args).filter(([, v]) => v !== undefined));
+    const result = (await this.rpc('tools/call', { name, arguments: clean })) as {
       content?: { type: string; text?: string }[];
-      structuredContent?: Record<string, unknown>;
+      structuredContent?: Obj;
       isError?: boolean;
     };
     const text = result.content?.find((c) => c.type === 'text')?.text ?? '';
-    let parsed: Record<string, unknown> = result.structuredContent ?? {};
-    if (!result.structuredContent && text) {
+    let parsed: Obj = {};
+    if (text) {
       try {
-        parsed = JSON.parse(text) as Record<string, unknown>;
+        parsed = JSON.parse(text) as Obj;
       } catch {
         parsed = { text };
       }
+    } else if (result.structuredContent) {
+      parsed = (result.structuredContent.result as Obj | undefined) ?? result.structuredContent;
+    }
+    // Meko reports some failures as a normal reply: {"error": "...", "detail": "..."}.
+    if (!result.isError && typeof parsed.error === 'string' && !Array.isArray(parsed)) {
+      throw new MekoError(`Meko ${name}: ${parsed.error}${parsed.detail ? ` (${String(parsed.detail)})` : ''}`, parsed.error);
     }
     if (result.isError) {
       const code = typeof parsed.code === 'string' ? parsed.code : undefined;
@@ -96,7 +176,7 @@ export class MekoStore implements ContextStore {
     return message.result;
   }
 
-  private async post(body: Record<string, unknown>): Promise<{ result?: unknown; error?: { message: string } } | null> {
+  private async post(body: Obj): Promise<{ result?: unknown; error?: { message: string } } | null> {
     const headers: Record<string, string> = {
       'content-type': 'application/json',
       accept: 'application/json, text/event-stream',
@@ -112,7 +192,6 @@ export class MekoStore implements ContextStore {
     const type = response.headers.get('content-type') ?? '';
     const raw = await response.text();
     if (type.includes('text/event-stream')) {
-      // Take the JSON-RPC reply out of the SSE stream.
       for (const line of raw.split('\n')) {
         if (!line.startsWith('data:')) continue;
         const data = JSON.parse(line.slice(5).trim()) as { id?: unknown };
@@ -123,19 +202,34 @@ export class MekoStore implements ContextStore {
     return JSON.parse(raw) as { result?: unknown; error?: { message: string } };
   }
 
-  async addMemory(m: { text: string; agentId: string; conversationId?: string; metadata?: Record<string, unknown> }): Promise<string> {
-    const out = await this.tool('memory_add', { text: m.text, agent_id: m.agentId, conversation_id: m.conversationId, metadata: m.metadata });
-    return String(pick(out, ['memory_id', 'id']) ?? firstId(out) ?? '');
+  async addMemory(m: { text: string; agentId: string; conversationId?: string; metadata?: Obj }): Promise<string> {
+    const out = await this.tool('memory_add', { text: tagged(m.text, m.metadata), agent_id: m.agentId, conversation_id: m.conversationId });
+    const first = (out.results as Obj[] | undefined)?.[0];
+    return String(first?.id ?? out.id ?? out.memory_id ?? '');
   }
 
   async searchMemory(q: { query: string; agentId: string; conversationId?: string; limit?: number }): Promise<Memory[]> {
     const out = await this.tool('memory_search', { query: q.query, agent_id: q.agentId, conversation_id: q.conversationId, limit: q.limit ?? 8 });
-    return toMemories(listIn(out, ['results', 'memories', 'data']), q.agentId);
+    return ((out.results as Obj[] | undefined) ?? []).map(toMemory);
   }
 
   async allMemories(q: { agentId: string; conversationId?: string }): Promise<Memory[]> {
-    const out = await this.tool('memory_get_all', { agent_id: q.agentId, conversation_id: q.conversationId, page_size: 100 });
-    return toMemories(listIn(out, ['results', 'memories', 'data']), q.agentId);
+    return this.pages(q.conversationId, false);
+  }
+
+  async promotedMemories(q: { conversationId?: string }): Promise<Memory[]> {
+    return (await this.pages(q.conversationId, true)).map((m) => ({ ...m, shared: true }));
+  }
+
+  private async pages(conversationId: string | undefined, promoted: boolean): Promise<Memory[]> {
+    const all: Memory[] = [];
+    for (let page = 1; page <= 50; page++) {
+      const out = await this.tool('memory_get_all', { conversation_id: conversationId, promoted, page, page_size: 100 });
+      const list = ((promoted ? out.promoted_memories : out.memories) as Obj[] | undefined) ?? [];
+      all.push(...list.map(toMemory));
+      if (page >= Number(out.total_pages ?? 1) || list.length === 0) break;
+    }
+    return all.sort((a, b) => String(a.metadata?.created ?? '').localeCompare(String(b.metadata?.created ?? '')));
   }
 
   async promote(p: { memoryIds: string[]; agentId: string; conversationId?: string }): Promise<void> {
@@ -144,29 +238,33 @@ export class MekoStore implements ContextStore {
   }
 
   async contextSearch(q: { query: string; agentId: string; conversationId?: string; limit?: number }): Promise<ContextHits> {
-    const out = await this.tool('context_search', { query: q.query, agent_id: q.agentId, conversation_id: q.conversationId, limit: q.limit ?? 8 });
-    const textOf = (x: Record<string, unknown>) => String(x.text ?? x.memory ?? x.content ?? x.chunk ?? '');
+    const out = await this.tool('context_search', { query: q.query, agent_id: q.agentId, conversation_id: q.conversationId, limit: q.limit ?? 20 });
+    const r = (out.results as Obj | undefined) ?? {};
+    const conv = r.conversation as Obj | Obj[] | undefined;
+    const hits = (Array.isArray(conv) ? conv : ((conv?.hits as Obj[] | undefined) ?? [])) as Obj[];
+    const textOf = (x: Obj) => String(x.text ?? x.memory ?? x.content ?? x.chunk ?? x.output ?? '');
     return {
-      memory: toMemories(listIn(out, ['memory', 'memories']), q.agentId),
-      knowledge: listIn(out, ['knowledge_base', 'knowledge']).map((x) => ({ text: textOf(x), source: x.filename as string | undefined, score: num(x.score) })),
-      conversation: listIn(out, ['conversation', 'conversations']).map((x) => ({ text: textOf(x), score: num(x.score) })),
+      memory: ((r.memory as Obj[] | undefined) ?? []).map(toMemory),
+      knowledge: ((r.knowledge_base as Obj[] | undefined) ?? []).map((x) => ({ text: untagged(textOf(x)).text, source: x.filename as string | undefined, score: num(x.score) })),
+      conversation: hits.map((x) => ({ text: textOf(x), score: num(x.score) })),
     };
   }
 
   async createConversation(c: { agentId: string; sessionId: string; title: string }): Promise<string> {
-    const out = await this.tool('conversation_create', { agent_id: c.agentId, session_id: c.sessionId, title: c.title });
-    return String(pick(out, ['conversation_id', 'id']) ?? firstId(out) ?? c.sessionId);
+    // conversation_create is the one call that doesn't need a conversation.
+    const out = await this.raw('conversation_create', { agent_id: c.agentId, session_id: c.sessionId, title: c.title, datapack_id: await this.datapackId() });
+    return String(out.id ?? out.conversation_id ?? c.sessionId);
   }
 
-  async addMessage(m: { conversationId: string; agentId: string; input: string; output: string; reasoning?: string; plan?: string; metadata?: Record<string, unknown> }): Promise<void> {
+  async addMessage(m: { conversationId: string; agentId: string; input: string; output: string; reasoning?: string; plan?: string; metadata?: Obj }): Promise<void> {
     await this.tool('conversation_add_message', {
       conversation_id: m.conversationId,
       agent_id: m.agentId,
       input: m.input,
       output: m.output,
       reasoning: m.reasoning,
-      plan: m.plan,
-      metadata: m.metadata,
+      plan: m.plan ? m.plan.split('\n') : undefined,
+      metadata: m.metadata ? JSON.stringify(m.metadata) : undefined,
     });
   }
 
@@ -178,7 +276,14 @@ export class MekoStore implements ContextStore {
       agent_id: a.agentId,
       conversation_id: a.conversationId,
     });
-    return String(pick(out, ['content_hash', 'hash']) ?? '');
+    return String(out.content_hash ?? out.hash ?? '');
+  }
+
+  /** Only ever clears the planner's own named demo datapack, never one passed in by id. */
+  async clear(): Promise<void> {
+    if (!this.datapackIdOrName.startsWith('payday-planner')) throw new MekoError('Refusing to clear a datapack the planner did not create.');
+    // memory_delete_all only deletes one agent's memories at a time.
+    for (const agent_id of ['coordinator', 'bills-agent', 'debt-agent', 'savings-agent']) await this.tool('memory_delete_all', { agent_id });
   }
 
   async trackTokens(t: { conversationId: string; name: string; model: string; inputTokens: number; outputTokens: number }): Promise<void> {
@@ -194,77 +299,70 @@ export class MekoStore implements ContextStore {
 }
 
 const num = (v: unknown) => (typeof v === 'number' ? v : undefined);
-const pick = (o: Record<string, unknown>, keys: string[]) => keys.map((k) => o[k]).find((v) => v !== undefined && v !== null);
-function firstId(o: Record<string, unknown>): unknown {
-  const data = o.data as Record<string, unknown> | undefined;
-  return data && typeof data === 'object' ? pick(data, ['memory_id', 'conversation_id', 'id']) : undefined;
-}
-function listIn(o: Record<string, unknown>, keys: string[]): Record<string, unknown>[] {
-  for (const k of keys) {
-    const v = o[k];
-    if (Array.isArray(v)) return v as Record<string, unknown>[];
-    if (v && typeof v === 'object') {
-      const inner = listIn(v as Record<string, unknown>, ['results', 'items', 'memories']);
-      if (inner.length) return inner;
-    }
-  }
-  return [];
-}
-function toMemories(list: Record<string, unknown>[], agentId: string): Memory[] {
-  return list.map((x) => ({
+
+/** One Meko memory record → Memory. Only these fields leave this module (no account details). */
+function toMemory(x: Obj): Memory {
+  const { text, metadata } = untagged(String(x.memory ?? x.data ?? x.text ?? ''));
+  return {
     id: String(x.id ?? x.memory_id ?? ''),
-    text: String(x.memory ?? x.text ?? x.content ?? ''),
-    agentId: String(x.agent_id ?? agentId),
-    shared: Boolean(x.promoted ?? x.shared ?? x.is_promoted ?? false),
+    text,
+    agentId: String(x.agent_id ?? ''),
+    shared: Boolean(x.promoted_to_kb_at),
     score: num(x.score),
-    metadata: (x.metadata as Record<string, unknown> | undefined) ?? undefined,
-  }));
+    metadata: { ...metadata, created: x.created_at },
+  };
 }
 
-// ---------------------------------------------------------------------------
-// In-memory stand-in with Meko's sharing rules
+// --- In-memory stand-in with Meko's rules -----------------------------------
 
-interface StoredMemory extends Memory {
-  conversationId?: string;
+interface Stored {
+  id: string;
+  raw: string;
+  agentId: string;
+  promoted: boolean;
   at: number;
 }
 
 export class MemoryStore implements ContextStore {
   readonly kind = 'memory' as const;
-  readonly memories: StoredMemory[] = [];
-  readonly conversations = new Map<string, { title: string; agentId: string; messages: { agentId: string; input: string; output: string; reasoning?: string; plan?: string; metadata?: Record<string, unknown> }[] }>();
+  private readonly stored: Stored[] = [];
+  readonly conversations = new Map<string, { title: string; agentId: string; messages: { agentId: string; input: string; output: string; reasoning?: string; plan?: string; metadata?: Obj }[] }>();
   readonly artifacts = new Map<string, { filename: string; content: string }>();
   readonly tokens: { name: string; model: string; inputTokens: number; outputTokens: number }[] = [];
   private seq = 0;
 
-  async addMemory(m: { text: string; agentId: string; conversationId?: string; metadata?: Record<string, unknown> }): Promise<string> {
+  /** Everything stored, decoded: for tests. */
+  get memories(): Memory[] {
+    return this.stored.map(decode);
+  }
+
+  async addMemory(m: P<'addMemory'>): Promise<string> {
     const id = `mem_${++this.seq}`;
-    this.memories.push({ id, text: m.text, agentId: m.agentId, shared: false, metadata: m.metadata, conversationId: m.conversationId, at: this.seq });
+    this.stored.push({ id, raw: tagged(m.text, m.metadata), agentId: m.agentId, promoted: false, at: this.seq });
     return id;
   }
 
-  /** What an agent can see: its own private memories plus everything promoted. */
-  private visible(agentId: string): StoredMemory[] {
-    return this.memories.filter((m) => m.shared || m.agentId === agentId);
+  async searchMemory(q: P<'searchMemory'>): Promise<Memory[]> {
+    return rank(this.stored.filter((m) => !m.promoted), q.query).slice(0, q.limit ?? 8);
   }
 
-  async searchMemory(q: { query: string; agentId: string; limit?: number }): Promise<Memory[]> {
-    return rank(this.visible(q.agentId), q.query).slice(0, q.limit ?? 8);
+  async allMemories(_q: P<'allMemories'>): Promise<Memory[]> {
+    return this.stored.filter((m) => !m.promoted).map(decode);
   }
 
-  async allMemories(q: { agentId: string }): Promise<Memory[]> {
-    return this.visible(q.agentId).map((m) => ({ ...m }));
+  async promotedMemories(_q?: P<'promotedMemories'>): Promise<Memory[]> {
+    return this.stored.filter((m) => m.promoted).map(decode);
   }
 
-  async promote(p: { memoryIds: string[]; agentId: string }): Promise<void> {
-    for (const m of this.memories) if (p.memoryIds.includes(m.id) && m.agentId === p.agentId) m.shared = true;
+  async promote(p: P<'promote'>): Promise<void> {
+    for (const m of this.stored) if (p.memoryIds.includes(m.id)) m.promoted = true;
   }
 
-  async contextSearch(q: { query: string; agentId: string; limit?: number }): Promise<ContextHits> {
+  async contextSearch(q: P<'contextSearch'>): Promise<ContextHits> {
     const conversation = [...this.conversations.values()].flatMap((c) => c.messages.map((m) => ({ text: `${m.input} → ${m.output}`, score: overlap(q.query, `${m.input} ${m.output}`) })));
     return {
       memory: await this.searchMemory(q),
-      knowledge: [],
+      knowledge: rank(this.stored.filter((m) => m.promoted), q.query).map((m) => ({ text: m.text, score: m.score })),
       conversation: conversation.filter((c) => c.score > 0).sort((a, b) => b.score - a.score).slice(0, q.limit ?? 8),
     };
   }
@@ -274,7 +372,7 @@ export class MemoryStore implements ContextStore {
     return c.sessionId;
   }
 
-  async addMessage(m: { conversationId: string; agentId: string; input: string; output: string; reasoning?: string; plan?: string; metadata?: Record<string, unknown> }): Promise<void> {
+  async addMessage(m: { conversationId: string; agentId: string; input: string; output: string; reasoning?: string; plan?: string; metadata?: Obj }): Promise<void> {
     this.conversations.get(m.conversationId)?.messages.push({ agentId: m.agentId, input: m.input, output: m.output, reasoning: m.reasoning, plan: m.plan, metadata: m.metadata });
   }
 
@@ -285,9 +383,18 @@ export class MemoryStore implements ContextStore {
     return hash;
   }
 
+  async clear(): Promise<void> {
+    this.stored.splice(0, this.stored.length, ...this.stored.filter((m) => m.promoted));
+  }
+
   async trackTokens(t: { name: string; model: string; inputTokens: number; outputTokens: number }): Promise<void> {
     this.tokens.push({ name: t.name, model: t.model, inputTokens: t.inputTokens, outputTokens: t.outputTokens });
   }
+}
+
+function decode(s: Stored): Memory {
+  const { text, metadata } = untagged(s.raw);
+  return { id: s.id, text, agentId: s.agentId, shared: s.promoted, metadata };
 }
 
 const WORD = /[a-z0-9₦]+/g;
@@ -298,10 +405,11 @@ function overlap(query: string, text: string): number {
   for (const w of q) if (w.length > 2 && t.has(w)) hits++;
   return q.size ? hits / q.size : 0;
 }
-function rank(list: StoredMemory[], query: string): Memory[] {
+function rank(list: Stored[], query: string): Memory[] {
   return list
+    .map((s) => ({ ...decode(s), at: s.at }))
     .map((m) => ({ ...m, score: overlap(query, m.text) }))
     .filter((m) => m.score > 0)
     .sort((a, b) => b.score - a.score || b.at - a.at)
-    .map(({ conversationId: _c, at: _a, ...m }) => m);
+    .map(({ at: _a, ...m }) => m);
 }

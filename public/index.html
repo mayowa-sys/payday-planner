@@ -58,7 +58,7 @@
 <body>
 <header>
   <h1>Payday Planner</h1>
-  <span class="sub">The planner that remembers: three agents, one household, one shared memory.</span>
+  <span class="sub">The planner that remembers: three specialists and a coordinator sharing one Meko memory.</span>
   <span class="store" id="store"></span>
 </header>
 <main>
@@ -210,17 +210,15 @@ async function whatIf(s) {
 }
 
 async function mems() {
-  const all = await call('/api/memory');
-  const li = (m) => `<li>${esc(m.text.replace(/ \([^()]*\)$/, ''))} <code>${esc(m.id)}</code><span class="pill ${m.shared ? 'shared' : 'private'}">${m.shared ? 'shared' : 'private'}</span></li>`;
-  // Shared facts once (every agent sees them), then each specialist's private notes.
-  const seen = new Set();
-  const shared = Object.values(all).flat().filter((m) => m.shared && !seen.has(m.id) && seen.add(m.id));
+  const { working, history } = await call('/api/memory');
+  const clean = (t) => t.replace(/ \([^()]*\)$/, '');
+  const li = (m) => `<li>${esc(clean(m.text))} <code>${esc(m.id.slice(0, 8))}</code><span class="pill shared">${esc(m.agentId)}</span></li>`;
+  const facts = working.filter((m) => m.metadata?.app === 'payday-planner');
+  const notes = working.filter((m) => m.metadata?.app === 'payday-planner-note');
   const parts = [];
-  if (shared.length) parts.push(`<details open><summary><b>Shared household facts</b>: ${shared.length}, written by the specialist that owns each one</summary><ul>${shared.map((m) => li({ ...m, text: m.text.replace(/ \([^()]*\)$/, '') + ` · ${m.agentId}` })).join('')}</ul></details>`);
-  for (const [agent, list] of Object.entries(all)) {
-    const notes = list.filter((m) => !m.shared && m.agentId === agent);
-    if (notes.length) parts.push(`<details><summary><b>${esc(info.agents[agent])}</b>: ${notes.length} private note(s)</summary><ul>${notes.map(li).join('')}</ul></details>`);
-  }
+  if (facts.length) parts.push(`<details open><summary><b>Household facts</b>: ${facts.length}, each written by the specialist that owns it</summary><ul>${facts.map(li).join('')}</ul></details>`);
+  if (notes.length) parts.push(`<details><summary><b>Specialists' notes</b>: ${notes.length}</summary><ul>${notes.map(li).join('')}</ul></details>`);
+  if (history.length) parts.push(`<details open><summary><b>History</b>: closed months, promoted to the datapack's knowledge</summary><ul>${history.map(li).join('')}</ul></details>`);
   $('mems').innerHTML = parts.join('') || '<p class="empty">Nothing yet.</p>';
 }
 

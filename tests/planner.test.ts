@@ -27,15 +27,20 @@ describe('three sessions', () => {
     expect(recalled).toMatch(/₦1,400,000 saved/); // December's top-up was written back at month close
   });
 
-  it('writes facts as the owning specialist, then shares them', async () => {
-    const { store } = await runStory(1);
+  it('writes facts as the owning specialist, with notes and promoted history', async () => {
+    const { store, planner } = await runStory(1);
     const debt = store.memories.find((m) => m.text.startsWith('Carbon loan'));
-    expect(debt).toMatchObject({ agentId: 'debt-agent', shared: true });
-    const note = store.memories.find((m) => m.metadata?.app === 'payday-planner-note' && m.agentId === 'debt-agent');
-    expect(note?.shared).toBe(false);
-    expect(await store.searchMemory({ query: 'loan to pay down first', agentId: 'savings-agent' })).toEqual(
-      expect.not.arrayContaining([expect.objectContaining({ id: note!.id })]),
-    );
+    expect(debt).toMatchObject({ agentId: 'debt-agent', shared: false });
+    expect(store.memories.some((m) => m.metadata?.app === 'payday-planner-note' && m.agentId === 'debt-agent')).toBe(true);
+    const history = await planner.history();
+    expect(history).toHaveLength(1);
+    expect(history[0]?.text).toMatch(/^2026-12 closed/);
+  });
+
+  it('ignores memories from another run in the same datapack', async () => {
+    const { store } = await runStory(1);
+    const other = new Planner(store, HOUSEHOLD, null, undefined, 'other-run');
+    expect((await other.profile()).incomes).toHaveLength(0);
   });
 
   it('adapts in session 3: the new job catches rent up and the baby goal appears', async () => {
