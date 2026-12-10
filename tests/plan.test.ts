@@ -1,0 +1,108 @@
+import { describe, expect, it } from 'vitest';
+import { FIRST_SESSION, HOUSEHOLD } from '../src/household.js';
+import { MemoryStore } from '../src/meko.js';
+import { compare, makePlan, monthsBetween } from '../src/plan.js';
+import { buildProfile, factMemory, type FactValue } from '../src/profile.js';
+
+async function seeded(extra: FactValue[] = []) {
+  const store = new MemoryStore();
+  for (const { said, fact } of FIRST_SESSION) {
+    const m = factMemory(fact, said);
+    await store.addMemory({ text: m.text, agentId: 'coordinator', metadata: m.metadata });
+  }
+  for (const fact of extra) {
+    const m = factMemory(fact, 'later session');
+    await store.addMemory({ text: m.text, agentId: 'coordinator', metadata: m.metadata });
+  }
+  return { store, profile: buildProfile(HOUSEHOLD, await store.allMemories({ agentId: 'coordinator' })) };
+}
+
+describe('profile', () => {
+  it('rebuilds the household from memories, newest fact winning', async () => {
+    const { profile } = await seeded([{ kind: 'income', value: { who: 'Ada', amount: 600_000, day: 28, kind: 'fixed' } }]);
+    expect(profile.incomes.find((i) => i.who === 'Ada')).toMatchObject({ amount: 600_000, day: 28 });
+    expect(profile.incomes).toHaveLength(2);
+    expect(profile.preferences.minBuffer).toBe(25_000);
+  });
+
+  it('drops a fact that has ended and a loan that is paid off', async () => {
+    const { profile } = await seeded([
+      { kind: 'ended', value: { key: 'bill:fithub-gym' } },
+      { kind: 'debt', value: { lender: 'FairMoney', balance: 0, monthlyRatePct: 10, minPayment: 20_000, day: 5 } },
+    ]);
+    expect(profile.bills.map((b) => b.name)).not.toContain('FitHub gym');
+    expect(profile.debts.map((d) => d.lender)).toEqual(['Carbon']);
+  });
+});
+
+describe('plan', () => {
+  it('funds essentials, minimums, rent and the buffer, then the costliest loan', async () => {
+    const { profile } = await seeded();
+    const plan = makePlan(profile, '2026-12');
+    expect(plan.cashIn).toBe(450_000 + 90_000);
+    const by = (n: string) => plan.lines.find((l) => l.name === n);
+    // 540k in: 222.5k essential bills + 60k minimums leave room for the 200k rent top-up.
+    expect(by('Rent')).toMatchObject({ wanted: 200_000, amount: 200_000 });
+    expect(by('Cash buffer until payday')?.amount).toBe(25_000);
+    expect(by('FairMoney extra repayment')?.amount).toBe(32_500);
+    expect(by('FairMoney minimum')?.amount).toBe(20_000);
+    expect(by('Carbon minimum')?.amount).toBe(40_000);
+    expect(plan.shortfall).toBe(0);
+    const spent = plan.lines.reduce((s, l) => s + l.amount, 0);
+    expect(spent + plan.leftover).toBe(plan.cashIn);
+    expect(by('FitHub gym')?.amount ?? 0).toBe(0);
+  });
+
+  it('cites the memory behind every line', async () => {
+    const { store, profile } = await seeded();
+    const ids = new Set(store.memories.map((m) => m.id));
+    for (const line of makePlan(profile, '2026-12').lines) {
+      for (const s of line.sources) expect(ids.has(s)).toBe(true);
+      if (line.area !== 'buffer') expect(line.sources.length).toBeGreaterThan(0);
+    }
+  });
+
+  it('adds school fees only in term months and flags bills due before payday', async () => {
+    const { profile } = await seeded();
+    const jan = makePlan(profile, '2027-01');
+    expect(jan.lines.find((l) => l.name === 'School fees')?.wanted).toBe(250_000);
+    expect(makePlan(profile, '2027-02').lines.find((l) => l.name === 'School fees')).toBeUndefined();
+    expect(jan.lines.find((l) => l.name === 'Electricity')?.why).toMatch(/before the first payday/);
+  });
+
+  it('adapts to a life event: a new job pays more, later', async () => {
+    const { profile: before } = await seeded();
+    const { profile: after } = await seeded([
+      { kind: 'income', value: { who: 'Ada', amount: 600_000, day: 28, kind: 'fixed' } },
+      { kind: 'event', value: { what: 'Ada started a new job', month: '2027-01' } },
+    ]);
+    const diff = compare(makePlan(before, '2026-12'), makePlan(after, '2026-12'));
+    expect(diff.length).toBeGreaterThan(0);
+    const fair = makePlan(after, '2026-12').lines.find((l) => l.name === 'FairMoney extra repayment');
+    expect(fair?.amount).toBeGreaterThan(0);
+    expect(after.events).toHaveLength(1);
+  });
+
+  it('reports a shortfall instead of inventing money', async () => {
+    const { profile } = await seeded([{ kind: 'income', value: { who: 'Ada', amount: 150_000, day: 25, kind: 'fixed' } }]);
+    const plan = makePlan(profile, '2027-01');
+    expect(plan.shortfall).toBeGreaterThan(0);
+    expect(plan.notes[0]).toMatch(/^Short by ₦/);
+    expect(plan.notes.join(' ')).toMatch(/To close the ₦[\d,]+ gap/);
+    expect(plan.lines.reduce((s, l) => s + l.amount, 0)).toBeLessThanOrEqual(plan.cashIn);
+  });
+
+  it('counts months to a deadline', () => {
+    expect(monthsBetween('2026-12', '2027-03')).toBe(3);
+  });
+});
+
+describe('memory sharing (stand-in follows Meko rules)', () => {
+  it('keeps memories private until promoted', async () => {
+    const store = new MemoryStore();
+    const id = await store.addMemory({ text: 'FairMoney charges 10% a month', agentId: 'debt-agent' });
+    expect(await store.searchMemory({ query: 'FairMoney', agentId: 'savings-agent' })).toHaveLength(0);
+    await store.promote({ memoryIds: [id], agentId: 'debt-agent' });
+    expect(await store.searchMemory({ query: 'FairMoney', agentId: 'savings-agent' })).toHaveLength(1);
+  });
+});

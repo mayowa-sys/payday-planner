@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Payday Planner: the planner that remembers</title>
+<style>
+  :root { --bg:#f7f6f2; --card:#fff; --ink:#1d1d1b; --muted:#6b6a65; --line:#e4e2db; --accent:#0f6b4f; --warn:#a4461d; --soft:#eef5f1; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; background:var(--bg); color:var(--ink); }
+  header { padding:18px 24px; border-bottom:1px solid var(--line); display:flex; gap:16px; align-items:baseline; flex-wrap:wrap; }
+  header h1 { margin:0; font-size:20px; }
+  header .sub { color:var(--muted); }
+  header .store { margin-left:auto; font-size:13px; color:var(--muted); }
+  main { display:grid; grid-template-columns: minmax(320px, 1fr) minmax(360px, 1.15fr); gap:20px; padding:20px 24px; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; margin-bottom:20px; }
+  h2 { font-size:15px; margin:0 0 10px; }
+  .tabs { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px; }
+  .tabs button { border:1px solid var(--line); background:#fff; border-radius:999px; padding:6px 12px; cursor:pointer; font:inherit; font-size:13px; }
+  .tabs button.on { background:var(--accent); color:#fff; border-color:var(--accent); }
+  .log { max-height:520px; overflow:auto; display:flex; flex-direction:column; gap:10px; }
+  .msg { padding:10px 12px; border-radius:8px; white-space:pre-wrap; font-size:14px; }
+  .family { background:#f1efe8; align-self:flex-end; max-width:92%; }
+  .planner { background:var(--soft); }
+  .recall { border:1px dashed var(--accent); background:#fff; font-size:13px; }
+  .recall b { color:var(--accent); }
+  .who { font-size:12px; color:var(--muted); display:block; margin-bottom:2px; }
+  .say { display:flex; flex-direction:column; gap:8px; margin-top:12px; }
+  .say textarea { font:inherit; padding:8px; border:1px solid var(--line); border-radius:8px; min-height:60px; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; }
+  button.act { background:var(--accent); color:#fff; border:0; border-radius:8px; padding:8px 14px; font:inherit; cursor:pointer; }
+  button.ghost { background:#fff; color:var(--accent); border:1px solid var(--accent); border-radius:8px; padding:7px 12px; font:inherit; cursor:pointer; font-size:13px; }
+  button:disabled { opacity:.5; cursor:default; }
+  table { width:100%; border-collapse:collapse; font-size:14px; }
+  td, th { text-align:left; padding:6px 4px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { font-size:12px; color:var(--muted); font-weight:500; }
+  td.n { text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap; }
+  tr.short td.n { color:var(--warn); }
+  tr.line { cursor:pointer; }
+  tr.line:hover { background:#faf9f5; }
+  .tag { font-size:11px; padding:1px 6px; border-radius:4px; background:#eee; color:#444; white-space:nowrap; }
+  .tag.bills { background:#e8f0fb; } .tag.debt { background:#fbeaea; } .tag.savings { background:#eaf6ee; } .tag.buffer { background:#f3f0e6; }
+  .notes { margin:10px 0 0; padding-left:18px; color:var(--warn); font-size:14px; }
+  .trace { background:#fbfaf6; border:1px solid var(--line); border-radius:8px; padding:12px; margin-top:12px; font-size:14px; }
+  .trace .mem { display:flex; gap:8px; margin-top:6px; }
+  .trace code, .mems code { font-size:12px; color:var(--muted); }
+  .mems { font-size:13px; }
+  .mems details { margin-bottom:8px; }
+  .mems li { margin:4px 0; }
+  .pill { font-size:11px; border-radius:4px; padding:0 5px; margin-left:4px; }
+  .pill.shared { background:var(--soft); color:var(--accent); } .pill.private { background:#f6ece6; color:var(--warn); }
+  .empty { color:var(--muted); font-size:14px; }
+  .err { color:var(--warn); font-size:13px; }
+  footer { padding:0 24px 24px; color:var(--muted); font-size:12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Payday Planner</h1>
+  <span class="sub">The planner that remembers: three agents, one household, one shared memory.</span>
+  <span class="store" id="store"></span>
+</header>
+<main>
+  <section>
+    <div class="card">
+      <div class="tabs" id="tabs"></div>
+      <div class="log" id="log"><p class="empty">Pick a session to start. Each one is a month apart; the planner only knows what Meko remembers.</p></div>
+      <div class="say">
+        <div class="row" id="scripted"></div>
+        <textarea id="text" placeholder="Or say something else (needs a model key)…"></textarea>
+        <div class="row">
+          <button class="act" id="send">Tell the planner</button>
+          <button class="ghost" id="reset">Start over</button>
+          <span class="err" id="err"></span>
+        </div>
+      </div>
+    </div>
+  </section>
+  <section>
+    <div class="card">
+      <h2 id="planTitle">This month's plan</h2>
+      <div id="plan"><p class="empty">No plan yet.</p></div>
+      <div id="trace"></div>
+      <div class="row" style="margin-top:12px"><span id="whatIfBox"></span></div>
+      <div id="whatIf"></div>
+    </div>
+    <div class="card mems">
+      <h2>What Meko holds</h2>
+      <div id="mems"><p class="empty">Nothing yet.</p></div>
+    </div>
+  </section>
+</main>
+<footer>Synthetic household for demonstration. Every number comes from plain code; the model only turns words into checked facts. Not financial advice.</footer>
+<script>
+const $ = (id) => document.getElementById(id);
+const naira = (n) => '₦' + Math.round(n).toLocaleString('en-NG');
+let info, current = null, plans = {};
+
+async function call(path, body) {
+  const r = await fetch(path, { method: body === undefined ? 'GET' : 'POST', headers: { 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+  const data = await r.json();
+  if (!r.ok) throw new Error(data.error || 'Request failed');
+  return data;
+}
+function esc(s) { return String(s).replace(/[&<>"]/g, (c) => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;' }[c])); }
+function add(cls, who, html) {
+  const log = $('log');
+  if (log.querySelector('.empty')) log.innerHTML = '';
+  const d = document.createElement('div');
+  d.className = 'msg ' + cls;
+  d.innerHTML = `<span class="who">${esc(who)}</span>${html}`;
+  log.appendChild(d);
+  log.scrollTop = log.scrollHeight;
+}
+function busy(on) { for (const b of document.querySelectorAll('button')) b.disabled = on; }
+function fail(e) { $('err').textContent = e.message; busy(false); }
+
+function tabs() {
+  $('tabs').innerHTML = '';
+  for (const s of info.story) {
+    const b = document.createElement('button');
+    b.textContent = `${s.number}. ${s.title}`;
+    b.className = current?.number === s.number ? 'on' : '';
+    b.onclick = () => openSession(s);
+    $('tabs').appendChild(b);
+  }
+}
+
+async function openSession(s) {
+  if (current?.number === s.number) return;
+  $('err').textContent = '';
+  busy(true);
+  try {
+    current = s;
+    tabs();
+    add('family', `Session ${s.number}, ${s.month}`, esc(s.opener));
+    const hits = await call('/api/recall', { session: s.number, query: s.opener });
+    const mem = hits.memory;
+    add('recall', 'Recalled from Meko before anything new is said',
+      mem.length ? mem.map((m) => `• ${esc(m.text.replace(/ \([^()]*\)$/, ''))} <code>${esc(m.id)}</code>`).join('\n') : '<b>Nothing yet.</b> This household is new.');
+    $('scripted').innerHTML = '';
+    for (const t of s.turns) {
+      const b = document.createElement('button');
+      b.className = 'ghost';
+      b.textContent = 'Say: ' + (t.said.length > 70 ? t.said.slice(0, 70) + '…' : t.said);
+      b.onclick = () => tell(t.said);
+      $('scripted').appendChild(b);
+    }
+    renderPlan(plans[s.number]);
+    $('whatIf').innerHTML = '';
+    $('whatIfBox').innerHTML = '';
+    if (s.whatIf) {
+      const b = document.createElement('button');
+      b.className = 'ghost';
+      b.textContent = s.whatIf.question;
+      b.onclick = () => whatIf(s);
+      $('whatIfBox').appendChild(b);
+    }
+    await mems();
+  } catch (e) { fail(e); }
+  busy(false);
+}
+
+async function tell(said) {
+  if (!current) return fail(new Error('Pick a session first.'));
+  $('err').textContent = '';
+  busy(true);
+  add('family', 'The Okafors', esc(said));
+  try {
+    const r = await call('/api/tell', { session: current.number, said });
+    if (r.rejected) add('recall', 'Checks', `${r.rejected} fact(s) from the model failed the checks and were not stored.`);
+    add('planner', 'Planner', esc(r.reply));
+    plans[current.number] = r.plan;
+    renderPlan(r.plan);
+    await mems();
+  } catch (e) { fail(e); }
+  busy(false);
+}
+
+function renderPlan(plan) {
+  $('trace').innerHTML = '';
+  if (!plan) { $('planTitle').textContent = "This month's plan"; $('plan').innerHTML = '<p class="empty">No plan yet.</p>'; return; }
+  $('planTitle').textContent = `Plan for ${plan.month}: ${naira(plan.cashIn)} counted in`;
+  const rows = plan.lines.map((l, i) => `<tr class="line ${l.amount < l.wanted && l.priority <= 3 ? 'short' : ''}" data-name="${esc(l.name)}">
+      <td>${esc(l.date.slice(8))}</td><td>${esc(l.name)} <span class="tag ${l.area}">${l.area}</span></td>
+      <td class="n">${naira(l.amount)}${l.amount < l.wanted ? `<br><small>of ${naira(l.wanted)}</small>` : ''}</td><td><button class="ghost" style="padding:2px 8px">why?</button></td></tr>`).join('');
+  $('plan').innerHTML = `<table><tr><th>Day</th><th>Line</th><th class="n">Amount</th><th></th></tr>${rows}
+    ${plan.leftover ? `<tr><td></td><td>Left unplanned</td><td class="n">${naira(plan.leftover)}</td><td></td></tr>` : ''}</table>
+    ${plan.notes.length ? `<ul class="notes">${plan.notes.map((n) => `<li>${esc(n)}</li>`).join('')}</ul>` : ''}`;
+  for (const tr of $('plan').querySelectorAll('tr.line')) tr.onclick = () => explain(tr.dataset.name);
+}
+
+async function explain(name) {
+  try {
+    const e = await call('/api/explain', { session: current.number, line: name });
+    $('trace').innerHTML = `<div class="trace"><b>Why ${esc(e.line.name)}?</b> ${esc(e.line.why)}.
+      <div style="margin-top:6px">Proposed by <b>${esc(e.agent)}</b>; funded by the coordinator in priority order.</div>
+      ${e.because.length ? e.because.map((b) => `<div class="mem"><code>${esc(b.memoryId)}</code><span>${esc(b.text)}</span></div>`).join('') : '<div class="mem">Default setting: no memory behind it.</div>'}</div>`;
+  } catch (err) { fail(err); }
+}
+
+async function whatIf(s) {
+  try {
+    const w = await call('/api/what-if', { session: s.number, facts: s.whatIf.facts });
+    $('whatIf').innerHTML = `<div class="trace"><b>${esc(s.whatIf.question)}</b> (not remembered)
+      <table>${w.changes.map((c) => `<tr><td>${esc(c.name)}</td><td class="n">${naira(c.before)}</td><td class="n">→ ${naira(c.after)}</td></tr>`).join('')}</table>
+      ${w.after.notes.length ? `<ul class="notes">${w.after.notes.map((n) => `<li>${esc(n)}</li>`).join('')}</ul>` : ''}</div>`;
+  } catch (err) { fail(err); }
+}
+
+async function mems() {
+  const all = await call('/api/memory');
+  const li = (m) => `<li>${esc(m.text.replace(/ \([^()]*\)$/, ''))} <code>${esc(m.id)}</code><span class="pill ${m.shared ? 'shared' : 'private'}">${m.shared ? 'shared' : 'private'}</span></li>`;
+  // Shared facts once (every agent sees them), then each specialist's private notes.
+  const seen = new Set();
+  const shared = Object.values(all).flat().filter((m) => m.shared && !seen.has(m.id) && seen.add(m.id));
+  const parts = [];
+  if (shared.length) parts.push(`<details open><summary><b>Shared household facts</b>: ${shared.length}, written by the specialist that owns each one</summary><ul>${shared.map((m) => li({ ...m, text: m.text.replace(/ \([^()]*\)$/, '') + ` · ${m.agentId}` })).join('')}</ul></details>`);
+  for (const [agent, list] of Object.entries(all)) {
+    const notes = list.filter((m) => !m.shared && m.agentId === agent);
+    if (notes.length) parts.push(`<details><summary><b>${esc(info.agents[agent])}</b>: ${notes.length} private note(s)</summary><ul>${notes.map(li).join('')}</ul></details>`);
+  }
+  $('mems').innerHTML = parts.join('') || '<p class="empty">Nothing yet.</p>';
+}
+
+$('send').onclick = () => { const t = $('text').value.trim(); if (t) { $('text').value = ''; tell(t); } };
+$('reset').onclick = async () => {
+  await call('/api/reset', {});
+  current = null; plans = {};
+  $('log').innerHTML = '<p class="empty">Fresh start. Pick session 1.</p>';
+  $('scripted').innerHTML = ''; renderPlan(null); $('whatIf').innerHTML = ''; $('whatIfBox').innerHTML = '';
+  tabs(); mems();
+};
+
+(async () => {
+  info = await call('/api/info');
+  $('store').textContent = `Memory: ${info.store}${info.model ? ' · model: ' + info.model : ' · no model key: scripted lines only'}`;
+  tabs();
+})();
+</script>
+</body>
+</html>
