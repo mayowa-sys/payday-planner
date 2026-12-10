@@ -20,10 +20,26 @@
   .tabs button { border:1px solid var(--line); background:#fff; border-radius:999px; padding:6px 12px; cursor:pointer; font:inherit; font-size:13px; }
   .tabs button.on { background:var(--accent); color:#fff; border-color:var(--accent); }
   .log { max-height:520px; overflow:auto; display:flex; flex-direction:column; gap:10px; }
-  .msg { padding:10px 12px; border-radius:8px; white-space:pre-wrap; font-size:14px; }
+  .msg { padding:12px 14px; border-radius:10px; font-size:14px; line-height:1.55; }
+  .msg p { margin:0; }
+  .clamp { display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden; }
+  .more { background:none; border:0; padding:0; margin-top:4px; color:var(--accent); font:inherit; font-size:13px; cursor:pointer; }
+  .headline { font-size:16px; font-weight:600; margin:2px 0 4px; }
+  .headline.bad { color:var(--warn); }
+  .figures { color:var(--muted); font-size:13px; margin-bottom:10px; }
+  .group { display:flex; gap:8px; align-items:baseline; margin:6px 0; }
+  .group > span:first-child { font-size:12px; color:var(--muted); min-width:58px; }
+  .chips { display:flex; flex-wrap:wrap; gap:6px; }
+  .chip { background:#fff; border:1px solid var(--line); border-radius:999px; padding:2px 10px; font-size:13px; white-space:nowrap; }
+  .chip.bills { border-color:#c9d9f2; } .chip.debt { border-color:#efc9c9; } .chip.savings { border-color:#c5e3cf; } .chip.coordinator { border-color:#e3dcc5; }
+  details.noted summary { cursor:pointer; font-size:13px; color:var(--accent); margin-top:4px; }
+  .callout { border-left:3px solid var(--warn); background:#fbf3ee; padding:8px 10px; border-radius:6px; margin-top:8px; font-size:13.5px; }
+  .callout.info { border-left-color:var(--muted); background:#f6f5f1; }
+  .recall ul { margin:6px 0 0; padding-left:18px; }
+  .recall li { margin:2px 0; }
   .family { background:#f1efe8; align-self:flex-end; max-width:92%; }
   .planner { background:var(--soft); }
-  .recall { border:1px dashed var(--accent); background:#fff; font-size:13px; }
+  .recall { border:1px dashed var(--accent); background:#fff; font-size:13.5px; }
   .recall b { color:var(--accent); }
   .who { font-size:12px; color:var(--muted); display:block; margin-bottom:2px; }
   .say { display:flex; flex-direction:column; gap:8px; margin-top:12px; }
@@ -95,6 +111,76 @@
 <script>
 const $ = (id) => document.getElementById(id);
 const naira = (n) => '₦' + Math.round(n).toLocaleString('en-NG');
+const short = (n) => n >= 1e6 ? '₦' + +(n / 1e6).toFixed(2) + 'm' : n >= 1e3 ? '₦' + +(n / 1e3).toFixed(1) + 'k' : '₦' + n;
+const MONTHS = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+const monthName = (ym) => MONTHS[Number(ym.slice(5, 7)) - 1] + ' ' + ym.slice(0, 4);
+const shortMonth = (ym) => MONTHS[Number(ym.slice(5, 7)) - 1].slice(0, 3) + ' ' + ym.slice(0, 4);
+const ord = (d) => d + (d % 10 === 1 && d !== 11 ? 'st' : d % 10 === 2 && d !== 12 ? 'nd' : d % 10 === 3 && d !== 13 ? 'rd' : 'th');
+// Names seen so far, by key, so "Dropped: …" shows the name as the family said it.
+const names = {};
+const slug = (t) => t.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+function learn(f) {
+  const v = f.value;
+  const name = { income: v.who, bill: v.name, debt: v.lender, goal: v.name }[f.kind];
+  if (name) names[`${f.kind}:${slug(name)}`] = name;
+}
+const pretty = (key) => names[key] ?? key.split(':').pop().replace(/-/g, ' ').replace(/^./, (c) => c.toUpperCase());
+
+/** A fact as a short chip label. */
+function chip(f) {
+  const v = f.value;
+  switch (f.kind) {
+    case 'income': return `${v.who} · ${short(v.amount)} on the ${ord(v.day)}${v.kind === 'variable' ? ' (varies)' : ''}`;
+    case 'bill': return `${v.name} · ${short(v.amount)}${v.months.length ? ' in ' + v.months.map((m) => MONTHS[m - 1].slice(0, 3)).join('/') : ''}${v.essential ? '' : ' (optional)'}`;
+    case 'debt': return v.balance === 0 ? `${v.lender} · paid off` : `${v.lender} · ${short(v.balance)} left at ${v.monthlyRatePct}%/mo`;
+    case 'goal': return `${v.name} · ${short(v.saved)} of ${short(v.target)} by ${shortMonth(v.by)}`;
+    case 'preferences': return [v.minBuffer !== undefined ? `Keep ${short(v.minBuffer)} buffer` : '', v.putFirst?.length ? `${v.putFirst.join(', ')} first` : ''].filter(Boolean).join(' · ');
+    case 'event': return v.what;
+    case 'ended': return `Dropped: ${pretty(v.key)}`;
+  }
+  return '';
+}
+const AREA = { 'bills-agent': ['Bills &amp; income', 'bills'], 'debt-agent': ['Debt', 'debt'], 'savings-agent': ['Savings', 'savings'], coordinator: ['Household', 'coordinator'] };
+
+/** The planner's reply as a card: headline, figures, what it noted, and any problems. */
+function replyCard(r) {
+  const plan = r.plan;
+  const behind = plan.lines.filter((l) => l.priority === 3 && l.amount < l.wanted);
+  const extra = plan.lines.find((l) => l.name.endsWith('extra repayment') && l.amount > 0);
+  const month = monthName(plan.month);
+  let head, bad = true;
+  if (plan.shortfall > 0) head = `${month} is ${naira(plan.shortfall)} short on bills and loan minimums.`;
+  else if (behind.length) {
+    // Lead with the must-have goals that are fully funded, so good news isn't buried.
+    const onTrack = plan.lines.filter((l) => l.priority === 3 && l.amount >= l.wanted).map((l) => l.name);
+    const gap = `${behind.map((l) => l.name).join(' and ')} ${behind.length > 1 ? 'fall' : 'falls'} ${naira(behind.reduce((s, l) => s + l.wanted - l.amount, 0))} behind`;
+    head = onTrack.length ? `${month}: ${onTrack.join(' and ')} ${onTrack.length > 1 ? 'are' : 'is'} covered, but ${gap}.` : `${month}: ${gap}.`;
+  }
+  else { bad = false; head = `${month} is covered${extra ? `, with ${naira(extra.amount)} extra going to ${extra.name.replace(' extra repayment', '')}` : ''}.`; }
+  const paid = plan.lines.filter((l) => l.amount > 0).length;
+  let html = `<div class="headline ${bad ? 'bad' : ''}">${esc(head)}</div>
+    <div class="figures">${naira(plan.cashIn)} counted in · ${paid} payments planned${plan.leftover ? ` · ${naira(plan.leftover)} left unplanned` : ''} · details in the plan</div>`;
+  for (const s of r.stored) learn(s.fact);
+  if (r.stored.length) {
+    const groups = {};
+    for (const s of r.stored) (groups[s.agent] ??= []).push(s);
+    const body = Object.entries(groups).map(([agent, list]) => `<div class="group"><span>${AREA[agent]?.[0] ?? agent}</span><div class="chips">${list.map((s) => `<span class="chip ${AREA[agent]?.[1] ?? ''}" title="${esc(s.text)}">${esc(chip(s.fact))}</span>`).join('')}</div></div>`).join('');
+    const label = `Noted ${r.stored.length} thing${r.stored.length > 1 ? 's' : ''}`;
+    html += r.stored.length > 4 ? `<details class="noted"><summary>${label}</summary>${body}</details>` : `<div style="font-size:13px;color:var(--muted)">${label}</div>${body}`;
+  }
+  // The headline already says what's behind; keep the ways to close it and the income caveat.
+  for (const n of plan.notes.filter((x) => !/falls behind unless/.test(x) && !/^Short by/.test(x))) {
+    const info = /counts .* of .*: it varies|income varies/.test(n);
+    html += `<div class="callout ${info ? 'info' : ''}">${esc(n)}</div>`;
+  }
+  return html;
+}
+
+/** Long messages fold to three lines. */
+function folded(text) {
+  if (text.length < 220) return `<p>${esc(text)}</p>`;
+  return `<p class="clamp">${esc(text)}</p><button class="more" onclick="const p=this.previousElementSibling;p.classList.toggle('clamp');this.textContent=p.classList.contains('clamp')?'Show all':'Show less'">Show all</button>`;
+}
 let info, current = null, plans = {};
 
 async function call(path, body) {
@@ -134,11 +220,11 @@ async function openSession(s) {
   try {
     current = s;
     tabs();
-    add('family', `Session ${s.number}, ${s.month}`, esc(s.opener));
+    add('family', `Session ${s.number} · ${monthName(s.month)}`, folded(s.opener));
     const hits = await call('/api/recall', { session: s.number, query: s.opener });
     const mem = hits.memory;
-    add('recall', 'Recalled from Meko before anything new is said',
-      mem.length ? mem.map((m) => `• ${esc(m.text.replace(/ \([^()]*\)$/, ''))} <code>${esc(m.id)}</code>`).join('\n') : '<b>Nothing yet.</b> This household is new.');
+    add('recall', 'Remembered from Meko, before anything new is said',
+      mem.length ? `<ul>${mem.map((m) => `<li title="memory ${esc(m.id)}">${esc(m.metadata?.fact ? chip(m.metadata.fact) : m.text.replace(/ \([^()]*\)$/, ''))}</li>`).join('')}</ul>` : '<p><b>Nothing yet.</b> This household is new.</p>');
     $('scripted').innerHTML = '';
     for (const t of s.turns) {
       const b = document.createElement('button');
@@ -166,11 +252,11 @@ async function tell(said) {
   if (!current) return fail(new Error('Pick a session first.'));
   $('err').textContent = '';
   busy(true);
-  add('family', 'The Okafors', esc(said));
+  add('family', 'The Okafors', folded(said));
   try {
     const r = await call('/api/tell', { session: current.number, said });
     if (r.rejected) add('recall', 'Checks', `${r.rejected} fact(s) from the model failed the checks and were not stored.`);
-    add('planner', 'Planner', esc(r.reply));
+    add('planner', 'Planner', replyCard(r));
     plans[current.number] = r.plan;
     renderPlan(r.plan);
     await mems();
@@ -181,7 +267,7 @@ async function tell(said) {
 function renderPlan(plan) {
   $('trace').innerHTML = '';
   if (!plan) { $('planTitle').textContent = "This month's plan"; $('plan').innerHTML = '<p class="empty">No plan yet.</p>'; return; }
-  $('planTitle').textContent = `Plan for ${plan.month}: ${naira(plan.cashIn)} counted in`;
+  $('planTitle').textContent = `${monthName(plan.month)}: ${naira(plan.cashIn)} counted in`;
   const rows = plan.lines.map((l, i) => `<tr class="line ${l.amount < l.wanted && l.priority <= 3 ? 'short' : ''}" data-name="${esc(l.name)}">
       <td>${esc(l.date.slice(8))}</td><td>${esc(l.name)} <span class="tag ${l.area}">${l.area}</span></td>
       <td class="n">${naira(l.amount)}${l.amount < l.wanted ? `<br><small>of ${naira(l.wanted)}</small>` : ''}</td><td><button class="ghost" style="padding:2px 8px">why?</button></td></tr>`).join('');
@@ -226,6 +312,7 @@ $('send').onclick = () => { const t = $('text').value.trim(); if (t) { $('text')
 $('reset').onclick = async () => {
   await call('/api/reset', {});
   current = null; plans = {};
+  for (const k of Object.keys(names)) delete names[k];
   $('log').innerHTML = '<p class="empty">Fresh start. Pick session 1.</p>';
   $('scripted').innerHTML = ''; renderPlan(null); $('whatIf').innerHTML = ''; $('whatIfBox').innerHTML = '';
   tabs(); mems();
