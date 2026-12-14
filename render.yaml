@@ -1,0 +1,25 @@
+# Render Blueprint: Payday Planner (ContextCon) on Render's free plan.
+# Secrets are marked sync: false, so Render asks for them in the dashboard; they never live in git.
+services:
+  - type: web
+    name: payday-planner
+    runtime: node
+    plan: free
+    buildCommand: npm ci
+    startCommand: node --import tsx src/server.ts
+    healthCheckPath: /api/info
+    envVars:
+      - key: NODE_VERSION
+        value: "20"
+      - key: MEKO_MCP_URL
+        value: https://mcp.mekodata.ai/mcp
+      - key: MEKO_API_KEY
+        sync: false
+      - key: MEKO_DATAPACK_ID
+        sync: false
+      - key: LLM_BASE_URL
+        value: https://openrouter.ai/api/v1
+      - key: LLM_MODEL
+        value: google/gemma-4-31b-it:free
+      - key: LLM_API_KEY
+        sync: false
