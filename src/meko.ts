@@ -31,6 +31,23 @@ export interface ContextHits {
   conversation: { text: string; score?: number }[];
 }
 
+export interface Passage {
+  text: string;
+  /** The document's title (its first heading). */
+  source?: string;
+  documentId?: string;
+  score?: number;
+}
+
+export interface Quality {
+  /** Percentage of recent searches that found a strong match (null if Meko gave none). */
+  pct: number | null;
+  searches: number | null;
+  strong: number | null;
+  /** Open to-dos: what Meko says would answer the weak searches. */
+  todos: { id: string; title: string; searches: number; examples: { query: string; count: number }[] }[];
+}
+
 export interface ContextStore {
   readonly kind: 'meko' | 'memory';
   addMemory(m: { text: string; agentId: string; conversationId?: string; metadata?: Record<string, unknown> }): Promise<string>;
@@ -45,6 +62,14 @@ export interface ContextStore {
   addMessage(m: { conversationId: string; agentId: string; input: string; output: string; reasoning?: string; plan?: string; metadata?: Record<string, unknown> }): Promise<void>;
   putArtifact(a: { filename: string; content: string; contentType: string; agentId: string; conversationId?: string }): Promise<string>;
   trackTokens(t: { conversationId: string; name: string; model: string; inputTokens: number; outputTokens: number }): Promise<void>;
+  /** Adds a document to the datapack's knowledge base (chunked and indexed for search). Unchanged files are not sent twice. */
+  uploadDocument(d: { filename: string; content: string; agentId: string; conversationId?: string }): Promise<{ key: string; alreadyUploaded: boolean }>;
+  /** Indexing state of an uploaded document: e.g. "pending", "indexed", "failed". */
+  documentState(d: { key: string; conversationId?: string }): Promise<string>;
+  /** Passages from the knowledge base's documents. */
+  searchKnowledge(q: { query: string; agentId: string; conversationId?: string; limit?: number }): Promise<Passage[]>;
+  /** Meko's self-learning report on the datapack: how well recent searches were answered and what to add. Null when not available. */
+  quality(q: { conversationId?: string }): Promise<Quality | null>;
   /** Empties the planner's own datapack's working memory (demo data only). */
   clear(): Promise<void>;
 }
@@ -242,10 +267,15 @@ export class MekoStore implements ContextStore {
     const r = (out.results as Obj | undefined) ?? {};
     const conv = r.conversation as Obj | Obj[] | undefined;
     const hits = (Array.isArray(conv) ? conv : ((conv?.hits as Obj[] | undefined) ?? [])) as Obj[];
-    const textOf = (x: Obj) => String(x.text ?? x.memory ?? x.content ?? x.chunk ?? x.output ?? '');
+    const textOf = (x: Obj) => String(x.text ?? x.memory ?? x.chunk_text ?? x.content ?? x.chunk ?? x.output ?? '');
     return {
       memory: ((r.memory as Obj[] | undefined) ?? []).map(toMemory),
-      knowledge: ((r.knowledge_base as Obj[] | undefined) ?? []).map((x) => ({ text: untagged(textOf(x)).text, source: x.filename as string | undefined, score: num(x.score) })),
+      knowledge: ((r.knowledge_base as Obj[] | undefined) ?? [])
+        .map((x) => {
+          const raw = textOf(x);
+          return { text: untagged(raw.replace(/^Section: .+\n+/, '')).text.trim(), source: (/^Section: (.+)$/m.exec(raw)?.[1] ?? (x.filename as string | undefined))?.trim(), score: num(x.rerank_score ?? x.score) };
+        })
+        .filter((k) => k.text),
       conversation: hits.map((x) => ({ text: textOf(x), score: num(x.score) })),
     };
   }
@@ -277,6 +307,63 @@ export class MekoStore implements ContextStore {
       conversation_id: a.conversationId,
     });
     return String(out.content_hash ?? out.hash ?? '');
+  }
+
+  async uploadDocument(d: { filename: string; content: string; agentId: string; conversationId?: string }): Promise<{ key: string; alreadyUploaded: boolean }> {
+    const { createHash } = await import('node:crypto');
+    const bytes = Buffer.from(d.content, 'utf8');
+    const out = await this.tool('knowledgebase_upload_document', {
+      filename: d.filename,
+      size: bytes.length,
+      content_hash: createHash('sha256').update(bytes).digest('hex'),
+      content_head_base64: bytes.subarray(0, 3072).toString('base64'),
+      agent_id: d.agentId,
+      conversation_id: d.conversationId,
+    });
+    const key = String(out.key ?? (out.fields as Obj | undefined)?.key ?? '');
+    if (out.already_uploaded) return { key, alreadyUploaded: true };
+    if (typeof out.url !== 'string' || !out.fields) throw new MekoError('Meko did not return an upload form.');
+    // A presigned S3 POST: the policy fields first, the file last.
+    const form = new FormData();
+    for (const [k, v] of Object.entries(out.fields as Obj)) form.append(k, String(v));
+    form.append('file', new Blob([bytes], { type: 'text/markdown' }), d.filename);
+    const res = await this.fetchImpl(out.url, { method: 'POST', body: form });
+    if (!res.ok) throw new MekoError(`Upload of ${d.filename} failed: HTTP ${res.status}`);
+    return { key, alreadyUploaded: false };
+  }
+
+  async documentState(d: { key: string; conversationId?: string }): Promise<string> {
+    const out = await this.tool('knowledgebase_document_status', { document_key: d.key, conversation_id: d.conversationId });
+    return String(out.state ?? out.status ?? 'unknown');
+  }
+
+  async searchKnowledge(q: { query: string; agentId: string; conversationId?: string; limit?: number }): Promise<Passage[]> {
+    const out = await this.tool('knowledgebase_search', { query: q.query, agent_id: q.agentId, conversation_id: q.conversationId, limit: q.limit ?? 5 });
+    const list = (Array.isArray(out) ? out : ((out.results ?? out.hits ?? out.items ?? []) as Obj[])) as Obj[];
+    return list.map((x) => {
+      const raw = String(x.chunk_text ?? x.text ?? x.chunk ?? x.content ?? '');
+      const title = /^Section: (.+)$/m.exec(raw)?.[1];
+      return {
+        text: untagged(raw.replace(/^Section: .+\n+/, '')).text.trim(),
+        source: title?.trim(),
+        documentId: typeof x.document_id === 'string' ? x.document_id : undefined,
+        score: num(x.rerank_score ?? x.score),
+      };
+    });
+  }
+
+  async quality(q: { conversationId?: string }): Promise<Quality | null> {
+    const out = await this.tool('selflearning_status', { datapack_id: await this.datapackId(), conversation_id: q.conversationId, last: '14d' });
+    const qv = (out.quality ?? {}) as Obj;
+    const todos = ((out.todos ?? []) as Obj[])
+      .filter((t) => t.state === 'todo')
+      .map((t) => ({
+        id: String(t.id ?? ''),
+        title: String(t.title ?? ''),
+        searches: Number(t.searches ?? 0),
+        examples: ((t.examples ?? []) as Obj[]).map((e) => ({ query: String(e.label ?? ''), count: Number(e.count ?? 1) })),
+      }));
+    return { pct: num(qv.pct) ?? null, searches: num(qv.searches) ?? null, strong: num(qv.high) ?? null, todos };
   }
 
   /** Only ever clears the planner's own named demo datapack, never one passed in by id. */
@@ -381,6 +468,37 @@ export class MemoryStore implements ContextStore {
     const hash = createHash('sha256').update(a.content).digest('hex');
     this.artifacts.set(hash, { filename: a.filename, content: a.content });
     return hash;
+  }
+
+  readonly documents = new Map<string, { filename: string; content: string }>();
+
+  async uploadDocument(d: { filename: string; content: string }): Promise<{ key: string; alreadyUploaded: boolean }> {
+    const { createHash } = await import('node:crypto');
+    const key = createHash('sha256').update(d.content).digest('hex');
+    const alreadyUploaded = this.documents.has(key);
+    this.documents.set(key, { filename: d.filename, content: d.content });
+    return { key, alreadyUploaded };
+  }
+
+  async documentState(d: { key: string }): Promise<string> {
+    return this.documents.has(d.key) ? 'indexed' : 'unknown';
+  }
+
+  async searchKnowledge(q: { query: string; limit?: number }): Promise<Passage[]> {
+    // Like Meko with small files: one passage per document, titled by its first heading.
+    return [...this.documents.entries()]
+      .map(([documentId, doc]) => {
+        const title = /^#\s+(.+)$/m.exec(doc.content)?.[1]?.trim();
+        const text = doc.content.replace(/^#\s+.+\n+/, '').trim();
+        return { text, source: title, documentId, score: overlap(q.query, `${title ?? ''} ${text}`) };
+      })
+      .filter((p) => p.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, q.limit ?? 5);
+  }
+
+  async quality(): Promise<Quality | null> {
+    return null;
   }
 
   async clear(): Promise<void> {

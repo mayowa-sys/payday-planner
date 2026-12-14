@@ -13,7 +13,22 @@ An entry for YugabyteDB's **ContextCon** hackathon, theme 05 (Financial Planning
 | Adapt to a life event | Session 3: a new job (more pay, a later payday) and a baby on the way. Newer memories replace older ones by key, the old ones stay in Meko as history, and the plan changes. |
 | Explain with traces | Every plan line lists the memory IDs behind it. Each turn is logged with `conversation_add_message` (plan + reasoning), and the month's plan is stored with `artifact_put`. Click **why?** on any line. |
 | What-if planner | Re-plans with a hypothetical fact without remembering it ("What if Tunde gets no design work?"). |
+| The family's own papers | The tenancy agreement, both loan agreements and the school fees schedule (synthetic, in `knowledge/`) are uploaded to the datapack's knowledge base (`knowledgebase_upload_document`, then `knowledgebase_document_status` until indexed). Each is filed by the specialist that owns it, and Meko skips files it already has. **why?** quotes what they say about deadlines and penalties (`knowledgebase_search`), e.g. rent's ₦90,000 late charge after 15 March. |
+| Context that improves | The memory panel shows Meko's self-learning report (`selflearning_status`): how many recent searches found a strong match, and which questions found little, so the next document or memory to add is clear. |
 | Memory carries over 3+ sessions | Closing a month writes what was actually paid into savings and loans back to memory, so the next session starts from the new balances. The month's summary is promoted (`memory_promote`) into the datapack's knowledge as household history. |
+
+### Every part of Meko it uses
+
+| Meko part | Tools | Used for |
+|---|---|---|
+| Conversations | `conversation_create`, `conversation_add_message` | One conversation per monthly session; every turn logged with the plan and the reasoning behind each line (the decision trace). |
+| Memory, private → shared | `memory_add`, `memory_search`, `memory_get_all`, `memory_promote` | Facts written by the owning specialist; closed months promoted into shared knowledge as history. |
+| Knowledge base | `knowledgebase_upload_document`, `knowledgebase_document_status`, `knowledgebase_search` | The household's documents, quoted in explanations. |
+| One retrieval call | `context_search` | Recall at the start of each session across conversations, memory and knowledge. |
+| Artifacts | `artifact_put` | Each month's plan as versioned JSON. |
+| Token tracking | `track_token_usage` | Every model call (fact extraction) recorded under its conversation. |
+| Self-learning | `selflearning_status` | Context quality and what to add next, shown in the app. |
+| Datapacks | `datapack_list`, `datapack_create` | The planner finds or creates its own isolated datapack. |
 
 ## Numbers come from code, not the model
 
@@ -41,6 +56,8 @@ Checked against Meko Cloud in December 2026:
 - `memory_add` keeps text exactly, but `memory_get_all` doesn't return metadata. Each memory carries its structured fact in a tag at the end of its text (`⟦pp:{...}⟧`), added and removed in `src/meko.ts`.
 - `memory_delete_all` only deletes one agent's memories per call. The demo clears its own datapack (agent by agent) at the start of each run and on **Start over**, so the household starts fresh. It never clears a datapack given by `MEKO_DATAPACK_ID`.
 - Meko also learns plain-English memories of its own from what it's given. Recall keeps to the planner's tagged facts and always shows the current version of each one.
+- Small documents are indexed as one chunk, titled `Section: <first heading>`, and bullet lines can come back run together; the planner splits them back into sentences before quoting.
+- In testing, `context_search` sometimes returned an empty knowledge bucket for a question that `knowledgebase_search` answered from the same document, so explanations use `knowledgebase_search` directly.
 - Each demo run tags its memories with a run id, as a second guard against mixing runs.
 
 ## Layout
@@ -50,6 +67,7 @@ Checked against Meko Cloud in December 2026:
 - `src/plan.ts`: the specialists, the coordinator, gap suggestions, what-if comparison.
 - `src/planner.ts`: sessions, extraction, memory ownership and sharing, traces, month close.
 - `src/story.ts`, `src/household.ts`: the three-session demo.
+- `knowledge/`: the household's documents (synthetic), uploaded to the knowledge base.
 - `src/server.ts`, `public/index.html`: the web app.
 
 MIT licensed.

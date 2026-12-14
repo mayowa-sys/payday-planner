@@ -1,8 +1,9 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { HOUSEHOLD } from '../src/household.js';
 import { ScriptedLlm, parseFacts } from '../src/llm.js';
 import { MemoryStore } from '../src/meko.js';
-import { Planner } from '../src/planner.js';
+import { Planner, relevantSentences } from '../src/planner.js';
 import { STORY } from '../src/story.js';
 
 async function runStory(upTo = STORY.length) {
@@ -94,5 +95,46 @@ describe('model extraction', () => {
 
   it('ignores a reply with no JSON', () => {
     expect(parseFacts('Sorry, I cannot help.')).toEqual({ facts: [], rejected: 0 });
+  });
+});
+
+describe('household documents in the knowledge base', () => {
+  const docs = ['tenancy-agreement.md', 'fairmoney-loan-terms.md', 'carbon-loan-terms.md', 'school-fees-schedule.md'].map((filename) => ({
+    filename,
+    content: readFileSync(new URL(`../knowledge/${filename}`, import.meta.url), 'utf8'),
+  }));
+
+  it('uploads each document once, as the specialist that owns it, and waits for indexing', async () => {
+    const store = new MemoryStore();
+    const planner = new Planner(store, HOUSEHOLD);
+    const loaded = await planner.loadDocuments(docs);
+    expect(loaded.map((d) => d.state)).toEqual(['indexed', 'indexed', 'indexed', 'indexed']);
+    expect(loaded.find((d) => d.filename.startsWith('fairmoney'))?.agent).toBe('debt-agent');
+    expect(loaded.find((d) => d.filename.startsWith('tenancy'))?.agent).toBe('savings-agent');
+    await planner.loadDocuments(docs);
+    expect(store.documents.size).toBe(4);
+  });
+
+  it('cites what the documents say when explaining a line', async () => {
+    const { store, planner, plans } = await runStory(1);
+    await planner.loadDocuments(docs);
+    const rent = await planner.explain(plans[0]!.plan, 'Rent');
+    expect(rent?.documents[0]?.source).toMatch(/^Tenancy agreement/);
+    expect(rent?.documents[0]?.says.join(' ')).toMatch(/₦90,000/);
+    const fees = await planner.explain(plans[0]!.plan, 'FairMoney');
+    expect(fees?.documents.flatMap((d) => d.says).join(' ')).toMatch(/1% daily late charge/);
+    expect(store.documents.size).toBe(4);
+  });
+
+  it('finds the right sentences in a chunk whose bullets Meko ran together', () => {
+    const said = relevantSentences(
+      { source: 'Tenancy agreement: 14 Alagomeji Street, Yaba (summary)', text: 'Tenants: Ada and Tunde Okafor.Rent: ₦1,800,000 a year, paid in one sum in advance.Renewal date: 1 March 2027. Rent for the next year must be paid in full by 1 March.Late payment: after a 14-day grace period, a late charge of 5% applies.' },
+      'Rent',
+    );
+    expect(said[0]).toMatch(/^Late payment/);
+    expect(said.some((x) => x.startsWith('Renewal date'))).toBe(true);
+    expect(said.some((x) => x.startsWith('Late payment'))).toBe(true);
+    expect(said.some((x) => x.startsWith('Tenants'))).toBe(false);
+    expect(relevantSentences({ source: 'Carbon personal loan', text: 'Late fee of ₦5,000.' }, 'Rent')).toEqual([]);
   });
 });

@@ -1,5 +1,5 @@
 // The demo web app: play the three sessions, talk to the planner, ask "why?" and "what if?".
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { extname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -12,6 +12,22 @@ import { AGENTS, Planner, type Session, type TurnResult } from './planner.js';
 import { STORY } from './story.js';
 
 const PUBLIC = fileURLToPath(new URL('../public/', import.meta.url));
+const KNOWLEDGE = fileURLToPath(new URL('../knowledge/', import.meta.url));
+
+/** The household's papers, uploaded to Meko's knowledge base once per server. */
+let documents: Promise<{ filename: string; state: string; agent: string }[]> | null = null;
+function loadDocuments() {
+  documents ??= (async () => {
+    const files = (await readdir(KNOWLEDGE)).filter((f) => f.endsWith('.md')).sort();
+    const docs = await Promise.all(files.map(async (filename) => ({ filename, content: await readFile(join(KNOWLEDGE, filename), 'utf8') })));
+    return state.planner.loadDocuments(docs);
+  })();
+  documents.catch((e) => {
+    console.error(e);
+    documents = null;
+  });
+  return documents;
+}
 const TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml' };
 
 interface State {
@@ -41,6 +57,7 @@ async function open(n: number) {
       prev.closed = true;
     }
   }
+  await loadDocuments().catch(() => null); // the plan still works without them; "why" just cites less
   s = { session: await state.planner.startSession(n, story.month, story.title), log: [], closed: false };
   state.sessions.set(n, s);
   return s;
@@ -58,6 +75,7 @@ async function api(path: string, body: Record<string, unknown>): Promise<unknown
       return { store: state.label, kind: state.store.kind, model: llm ? process.env.LLM_MODEL || 'default' : null, story: STORY, agents: AGENTS };
     case '/api/reset':
       state = fresh();
+      documents = null;
       if (!process.env.MEKO_DATAPACK_ID) await state.store.clear();
       return { ok: true };
     case '/api/recall': {
@@ -89,6 +107,11 @@ async function api(path: string, body: Record<string, unknown>): Promise<unknown
       if (!facts.length || facts.some((f) => f === null)) throw new HttpError(400, 'Each what-if fact must be valid.');
       return state.planner.whatIf(s.session.month, facts as NonNullable<(typeof facts)[number]>[]);
     }
+    case '/api/documents':
+      return { documents: await loadDocuments() };
+    case '/api/quality':
+      // Meko's self-learning report: how well recent searches in this datapack were answered.
+      return { quality: await state.store.quality({}) };
     case '/api/memory':
       // This run's working memory (facts and notes, with the agent that wrote each) and promoted history.
       return { working: await state.planner.workingMemory(), history: await state.planner.history() };
@@ -123,7 +146,7 @@ export function makeServer() {
     const path = new URL(req.url ?? '/', 'http://x').pathname;
     try {
       if (path.startsWith('/api/')) {
-        if (req.method !== 'POST' && path !== '/api/info' && path !== '/api/memory') throw new HttpError(405, 'Use POST.');
+        if (req.method !== 'POST' && !['/api/info', '/api/memory', '/api/documents', '/api/quality'].includes(path)) throw new HttpError(405, 'Use POST.');
         return send(res, 200, await api(path, req.method === 'POST' ? await readBody(req) : {}));
       }
       const file = normalize(join(PUBLIC, path === '/' ? 'index.html' : path));

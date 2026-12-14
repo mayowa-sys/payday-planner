@@ -10,7 +10,7 @@
 //   starts from where this one ended, and promotes a summary of the month into
 //   the datapack's knowledge as household history.
 
-import type { ContextHits, ContextStore, Memory } from './meko.js';
+import type { ContextHits, ContextStore, Memory, Passage } from './meko.js';
 import { EXTRACT_SYSTEM, type Llm, parseFacts } from './llm.js';
 import { type AgentId, compare, extraDebtTarget, makePlan, type Plan, type PlanLine } from './plan.js';
 import { buildProfile, describe, type FactValue, factMemory, naira, type Profile } from './profile.js';
@@ -65,6 +65,42 @@ export interface Explanation {
   line: PlanLine;
   agent: string;
   because: { memoryId: string; text: string }[];
+  /** What the household's documents in the knowledge base say about this line. */
+  documents: { source: string; says: string[] }[];
+}
+
+export interface HouseholdDocument {
+  filename: string;
+  content: string;
+}
+
+/** Who reads each document: the specialist that owns what it is about. */
+export function documentOwner(filename: string): AgentId {
+  if (/loan|debt/i.test(filename)) return 'debt-agent';
+  if (/tenancy|rent|saving/i.test(filename)) return 'savings-agent';
+  return 'bills-agent';
+}
+
+const TERMS = /\b(due|late|grace|charge|surcharge|penalty|notice|early repayment|instalments?|minimum|interest|review|renewal)\b/i;
+
+/**
+ * The sentences of a passage that matter for one plan line: those naming the
+ * line, or those about dates and penalties in a document about it.
+ */
+export function relevantSentences(passage: Passage, lineName: string): string[] {
+  const words = lineName.toLowerCase().match(/[a-z]{3,}/g)?.filter((w) => !['minimum', 'extra', 'fund'].includes(w)) ?? [];
+  const about = (t: string) => words.some((w) => t.toLowerCase().includes(w));
+  if (!about(`${passage.source ?? ''} ${passage.text}`)) return [];
+  return passage.text
+    .replace(/([.:])(?=[A-Z₦])/g, '$1 ')
+    .split(/(?<=\.)\s+(?=[A-Z₦])|\n+/)
+    .map((x) => x.replace(/^[-•]\s*/, '').trim())
+    .filter((x) => x && !/^synthetic demo document/i.test(x) && TERMS.test(x))
+    // Penalties first, then deadlines, then the rest; document order within each.
+    .map((x, i) => ({ x, i, rank: /\b(late|grace|surcharge|penalty)\b/i.test(x) ? 0 : /\b(due|renewal|instalments?)\b/i.test(x) ? 1 : 2 }))
+    .sort((a, b) => a.rank - b.rank || a.i - b.i)
+    .slice(0, 3)
+    .map((s) => s.x);
 }
 
 export class Planner {
@@ -78,6 +114,29 @@ export class Planner {
     /** Keeps one demo run's memories apart from earlier runs in the same datapack. */
     readonly run: string = Date.now().toString(36),
   ) {}
+
+  /**
+   * Puts the household's own papers (tenancy agreement, loan terms, school fees)
+   * into the datapack's knowledge base, and waits until Meko has indexed them.
+   * Files Meko already has are not sent again.
+   */
+  async loadDocuments(docs: HouseholdDocument[], waitMs = 90_000): Promise<{ filename: string; state: string; agent: AgentId }[]> {
+    const conversationId = await this.store.createConversation({ agentId: 'coordinator', sessionId: `${this.household}-documents`, title: 'Household documents' });
+    const uploads = await Promise.all(
+      docs.map(async (d) => {
+        const agent = documentOwner(d.filename);
+        const { key } = await this.store.uploadDocument({ filename: d.filename, content: d.content, agentId: agent, conversationId });
+        return { filename: d.filename, key, agent, state: 'pending' };
+      }),
+    );
+    const until = Date.now() + waitMs;
+    for (;;) {
+      for (const u of uploads) if (!/completed|indexed|failed|error/i.test(u.state)) u.state = await this.store.documentState({ key: u.key, conversationId });
+      if (uploads.every((u) => /completed|indexed|failed|error/i.test(u.state)) || Date.now() > until) break;
+      await new Promise((r) => setTimeout(r, 5_000));
+    }
+    return uploads.map(({ filename, state, agent }) => ({ filename, state, agent }));
+  }
 
   async startSession(number: number, month: string, title: string): Promise<Session> {
     const id = `${this.household}-${this.run}-session-${number}`;
@@ -229,10 +288,17 @@ export class Planner {
     const line = plan.lines.find((l) => l.name.toLowerCase() === lineName.toLowerCase()) ?? plan.lines.find((l) => l.name.toLowerCase().includes(lineName.toLowerCase()));
     if (!line) return null;
     const byId = new Map((await this.memories()).map((m) => [m.id, m.text]));
+    const name = line.name.replace(/\s*\(.*\)$/, '');
+    const passages = await this.store.searchKnowledge({ query: `${name}: due date, late payment and penalties`, agentId: line.agent, limit: 4 }).catch(() => []);
+    const documents = passages
+      .map((p) => ({ source: p.source ?? 'Household document', says: relevantSentences(p, name) }))
+      .filter((d) => d.says.length)
+      .slice(0, 2);
     return {
       line,
       agent: AGENTS[line.agent],
       because: line.sources.map((id) => ({ memoryId: id, text: byId.get(id) ?? '(memory not found)' })),
+      documents,
     };
   }
 

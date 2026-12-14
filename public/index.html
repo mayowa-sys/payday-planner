@@ -282,7 +282,8 @@ async function explain(name) {
     const e = await call('/api/explain', { session: current.number, line: name });
     $('trace').innerHTML = `<div class="trace"><b>Why ${esc(e.line.name)}?</b> ${esc(e.line.why)}.
       <div style="margin-top:6px">Proposed by <b>${esc(e.agent)}</b>; funded by the coordinator in priority order.</div>
-      ${e.because.length ? e.because.map((b) => `<div class="mem"><code>${esc(b.memoryId)}</code><span>${esc(b.text)}</span></div>`).join('') : '<div class="mem">Default setting: no memory behind it.</div>'}</div>`;
+      ${e.because.length ? e.because.map((b) => `<div class="mem"><code>${esc(b.memoryId)}</code><span>${esc(b.text)}</span></div>`).join('') : '<div class="mem">Default setting: no memory behind it.</div>'}
+      ${(e.documents || []).map((d) => `<div class="mem"><code>doc</code><span><b>${esc(d.source)}</b> (knowledge base): ${d.says.map(esc).join(' ')}</span></div>`).join('')}</div>`;
   } catch (err) { fail(err); }
 }
 
@@ -305,6 +306,9 @@ async function mems() {
   if (facts.length) parts.push(`<details open><summary><b>Household facts</b>: ${facts.length}, each written by the specialist that owns it</summary><ul>${facts.map(li).join('')}</ul></details>`);
   if (notes.length) parts.push(`<details><summary><b>Specialists' notes</b>: ${notes.length}</summary><ul>${notes.map(li).join('')}</ul></details>`);
   if (history.length) parts.push(`<details open><summary><b>History</b>: closed months, promoted to the datapack's knowledge</summary><ul>${history.map(li).join('')}</ul></details>`);
+  const [docs, q] = await Promise.all([call('/api/documents').catch(() => null), call('/api/quality').catch(() => null)]);
+  if (docs?.documents?.length) parts.push(`<details><summary><b>Household documents</b>: ${docs.documents.length} in the knowledge base, searched when you ask "why?"</summary><ul>${docs.documents.map((d) => `<li>${esc(d.filename)} <span class="pill shared">${esc(d.agent)}</span> ${esc(d.state)}</li>`).join('')}</ul></details>`);
+  if (q?.quality && q.quality.pct !== null) parts.push(`<details><summary><b>Context quality</b> (Meko self-learning): ${q.quality.pct}% of ${q.quality.searches} recent searches found a strong match</summary><ul>${q.quality.todos.map((t) => `<li>${esc(t.title)}${t.examples.length ? `<br><small>e.g. “${esc(t.examples[0].query)}”</small>` : ''}</li>`).join('')}</ul></details>`);
   $('mems').innerHTML = parts.join('') || '<p class="empty">Nothing yet.</p>';
 }
 
