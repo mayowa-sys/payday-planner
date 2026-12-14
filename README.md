@@ -46,7 +46,7 @@ npm test
 With no keys set, it uses an in-memory stand-in that follows Meko's rules, and only the scripted lines work. To use Meko and a model, copy `.env.example` to `.env` and set:
 
 - `MEKO_API_KEY`: a `mko_tkn_…` key from Meko Cloud (or a local `meko start`, with `MEKO_MCP_URL=http://127.0.0.1:7777/mcp`)
-- `LLM_API_KEY`: any OpenAI-compatible endpoint (default OpenRouter); lets the family type freely
+- `LLM_API_KEY`: any OpenAI-compatible endpoint (default OpenRouter); lets the family type freely. Free models are rate-limited, so the planner retries and, on OpenRouter, falls back to other free models (`LLM_FALLBACK_MODELS`, comma-separated, to change them)
 
 ## Notes on Meko
 

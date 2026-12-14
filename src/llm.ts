@@ -20,32 +20,46 @@ export class OpenAiCompatibleLlm implements Llm {
     private readonly apiKey: string,
     private readonly model: string,
     private readonly fetchImpl: typeof fetch = fetch,
+    /** Tried in order when the main model is busy (OpenRouter's `models` routing). */
+    private readonly fallbacks: string[] = [],
+    private readonly retryDelaysMs: number[] = [2000, 6000],
   ) {}
 
   async complete(system: string, user: string): Promise<LlmReply> {
-    const response = await this.fetchImpl(`${this.baseUrl.replace(/\/$/, '')}/chat/completions`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', authorization: `Bearer ${this.apiKey}` },
-      body: JSON.stringify({
-        model: this.model,
-        temperature: 0,
-        messages: [
-          { role: 'system', content: system },
-          { role: 'user', content: user },
-        ],
-      }),
-    });
-    if (!response.ok) throw new Error(`The model answered HTTP ${response.status}.`);
-    const data = (await response.json()) as {
-      choices?: { message?: { content?: string } }[];
-      usage?: { prompt_tokens?: number; completion_tokens?: number };
-    };
-    return {
-      text: data.choices?.[0]?.message?.content ?? '',
-      inputTokens: data.usage?.prompt_tokens ?? 0,
-      outputTokens: data.usage?.completion_tokens ?? 0,
+    const body: Record<string, unknown> = {
       model: this.model,
+      temperature: 0,
+      messages: [
+        { role: 'system', content: system },
+        { role: 'user', content: user },
+      ],
     };
+    if (this.fallbacks.length) body.models = [this.model, ...this.fallbacks];
+    // Free models are rate-limited (HTTP 429) and sometimes briefly down (5xx): wait and try again.
+    for (let attempt = 0; ; attempt++) {
+      const response = await this.fetchImpl(`${this.baseUrl.replace(/\/$/, '')}/chat/completions`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${this.apiKey}` },
+        body: JSON.stringify(body),
+      });
+      const retryable = response.status === 429 || response.status >= 500;
+      if (retryable && attempt < this.retryDelaysMs.length) {
+        await new Promise((r) => setTimeout(r, this.retryDelaysMs[attempt]));
+        continue;
+      }
+      if (!response.ok) throw new Error(`The model answered HTTP ${response.status}.`);
+      const data = (await response.json()) as {
+        model?: string;
+        choices?: { message?: { content?: string } }[];
+        usage?: { prompt_tokens?: number; completion_tokens?: number };
+      };
+      return {
+        text: data.choices?.[0]?.message?.content ?? '',
+        inputTokens: data.usage?.prompt_tokens ?? 0,
+        outputTokens: data.usage?.completion_tokens ?? 0,
+        model: data.model ?? this.model,
+      };
+    }
   }
 }
 
