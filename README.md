@@ -30,6 +30,10 @@ An entry for YugabyteDB's **ContextCon** hackathon, theme 05 (Financial Planning
 | Self-learning | `selflearning_status` | Context quality and what to add next, shown in the app. |
 | Datapacks | `datapack_list`, `datapack_create` | The planner finds or creates its own isolated datapack. |
 
+## Measured
+
+On real Meko, across the three sessions: about **90% less context** sent from session 2 on than carrying every turn, memory and document; **5 of 6** memory questions and **3 of 3** document questions found the right fact or passage. Method, all numbers and the one miss: [docs/metrics.md](docs/metrics.md). Run it with `npm run metrics`.
+
 ## Numbers come from code, not the model
 
 The model has one job: turning what the family says into JSON facts. Every fact is checked in code (ranges, dates, months) before it's stored, and anything that fails is dropped and counted. The coordinator funds the month in plain TypeScript in this order: essential bills, loan minimums, must-have goals, the cash buffer, extra repayments on expensive loans, "want" goals, then optional bills. When money runs short, it says by how much and lists the real ways to close the gap, with amounts.
