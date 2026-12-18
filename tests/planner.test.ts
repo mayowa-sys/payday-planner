@@ -138,3 +138,16 @@ describe('household documents in the knowledge base', () => {
     expect(relevantSentences({ source: 'Carbon personal loan', text: 'Late fee of ₦5,000.' }, 'Rent')).toEqual([]);
   });
 });
+
+describe('recall by name', () => {
+  it('brings back a bill or goal the family names, even when search ranks it low', async () => {
+    const { store, planner, plans } = await runStory(1);
+    // Search that finds nothing, as when a one-word name ranks below other bills.
+    store.contextSearch = async () => ({ memory: [], knowledge: [], conversation: [] });
+    const rent = await planner.recall(plans[0]!.session, 'rent');
+    expect(rent.memory[0]?.text).toMatch(/^Goal "Rent"/);
+    const loans = await planner.recall(plans[0]!.session, 'Which loans do we owe?');
+    expect(loans.memory.map((m) => m.text).join('\n')).toMatch(/FairMoney[\s\S]*Carbon|Carbon[\s\S]*FairMoney/);
+    expect((await planner.recall(plans[0]!.session, 'hello')).memory).toHaveLength(0);
+  });
+});

@@ -104,7 +104,7 @@ The plan itself is computed by code (\`src/plan.ts\`), so no model call is spent
 
 ## Does it find the right facts? (after session 3)
 
-Memory search, top 6 (${mem.found}/${MEMORY_PROBES.length} found):
+The planner's recall, top 6: Meko's \`context_search\`, with any bill, goal, loan or earner the question names outright put first (${mem.found}/${MEMORY_PROBES.length} found):
 
 | Question | Right fact found |
 |---|---|
@@ -115,7 +115,11 @@ Knowledge base search over the household documents, top 4 (${kb.found}/${DOCUMEN
 | Question | Right passage found |
 |---|---|
 ${kb.lines.join('\n')}
-${quality && quality.pct !== null ? `\nMeko's own self-learning report: ${quality.pct}% of ${quality.searches} recent searches found a strong match.\n` : ''}`;
+${quality && quality.pct !== null ? `\nMeko's own self-learning report: ${quality.pct}% of ${quality.searches} recent searches found a strong match. It is read straight after the run, so it covers the searches the script had just made, phrased as a family would ask them. Weak bands are what the planner's self-learning panel surfaces: the next memory or document to add.\n` : ''}
+## How to reproduce
+
+\`METRICS_DATAPACK_ID=payday-planner-metrics npx tsx --env-file=.env scripts/metrics.ts\` uses a datapack kept for measurements. It clears that datapack's memories first, so never point it at the demo's datapack. Without the variable it runs on the offline stand-in.
+`;
 
 await mkdir('docs', { recursive: true });
 await writeFile('docs/metrics.md', report);

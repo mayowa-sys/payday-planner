@@ -32,7 +32,7 @@ An entry for YugabyteDB's **ContextCon** hackathon, theme 05 (Financial Planning
 
 ## Measured
 
-On real Meko, across the three sessions: about **90% less context** sent from session 2 on than carrying every turn, memory and document; **5 of 6** memory questions and **3 of 3** document questions found the right fact or passage. Method, all numbers and the one miss: [docs/metrics.md](docs/metrics.md). Run it with `npm run metrics`.
+On real Meko, across the three sessions: **86–91% less context** sent from session 2 on than carrying every turn, memory and document; **6 of 6** recall questions and **3 of 3** document questions found the right fact or passage. Method and all numbers: [docs/metrics.md](docs/metrics.md). Run it with `npm run metrics`.
 
 ## Numbers come from code, not the model
 

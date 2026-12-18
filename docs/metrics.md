@@ -10,18 +10,18 @@ At the start of each session the planner asks Meko for the context that matches 
 | Session | Meko returned | Tokens sent | Tokens if everything is carried | Saved |
 |---|---|---|---|---|
 | 1. December: meeting the Okafors | 0 memories, 0 passages | 0 | 660 | first visit, nothing to recall yet |
-| 2. January: school fees month | 6 memories, 0 passages | 167 | 1,467 | 89% |
-| 3. February: a new job and a baby on the way | 6 memories, 0 passages | 143 | 1,591 | 91% |
+| 2. January: school fees month | 6 memories, 0 passages | 176 | 1,230 | 86% |
+| 3. February: a new job and a baby on the way | 6 memories, 0 passages | 143 | 1,603 | 91% |
 
 The plan itself is computed by code (`src/plan.ts`), so no model call is spent on arithmetic. With the facts given, the three sessions make **0** model calls; with a model key, the only calls are fact extraction, one per turn, recorded with `track_token_usage`.
 
 ## Does it find the right facts? (after session 3)
 
-Memory search, top 6 (5/6 found):
+The planner's recall, top 6: Meko's `context_search`, with any bill, goal, loan or earner the question names outright put first (6/6 found):
 
 | Question | Right fact found |
 |---|---|
-| When is our rent due and how much is it? | no |
+| When is our rent due and how much is it? | yes (#1) |
 | Which loans do we owe? | yes (#1) |
 | When does Ada get paid? | yes (#1) |
 | How much are the school fees? | yes (#3) |
@@ -36,7 +36,7 @@ Knowledge base search over the household documents, top 4 (3/3 found):
 | FairMoney: early repayment and penalties | yes (#1) |
 | School fees: when each term is due | yes (#1) |
 
-Meko's own self-learning report: 0% of 14 recent searches found a strong match. It was read straight after the run, so it covers the 14 searches the script had just made. The miss above, and these weak bands, are what the planner's self-learning panel is there to surface: the next memory or document to add.
+Meko's own self-learning report: 4% of 28 recent searches found a strong match. It is read straight after the run, so it covers the searches the script had just made, phrased as a family would ask them. Weak bands are what the planner's self-learning panel surfaces: the next memory or document to add.
 
 ## How to reproduce
 

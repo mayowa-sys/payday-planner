@@ -103,6 +103,20 @@ export function relevantSentences(passage: Passage, lineName: string): string[] 
     .map((s) => s.x);
 }
 
+/**
+ * True when the question names this memory's bill, goal, earner or lender ("rent",
+ * "FairMoney"), or asks about loans in general and this memory is a loan.
+ */
+export function mentions(query: string, memory: Memory): boolean {
+  const fact = memory.metadata?.fact as { kind?: string; value?: Record<string, unknown> } | undefined;
+  if (!fact?.value) return false;
+  if (fact.kind === 'debt' && /\b(loans?|debts?|owe)\b/i.test(query)) return true;
+  const name = fact.value.name ?? fact.value.lender ?? fact.value.who;
+  if (typeof name !== 'string' || name.length < 3) return false;
+  const words = name.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 3);
+  return words.length > 0 && words.every((w) => new RegExp(`\\b${w}`, 'i').test(query));
+}
+
 export class Planner {
   private seq = 0;
 
@@ -164,7 +178,15 @@ export class Planner {
       seen.add(key);
       memory.push({ ...now, score: hit.score });
     }
-    return { ...hits, memory: memory.slice(0, 6) };
+    // Search ranks by meaning, and a one-word name like "rent" can rank below other bills.
+    // When the family names a bill, goal, loan or earner outright, that fact comes first.
+    const named = working.filter((m) => {
+      const key = keyOf(m);
+      if (current.get(key) !== m || seen.has(key) || ended.has(key) || !mentions(query, m)) return false;
+      seen.add(key);
+      return true;
+    });
+    return { ...hits, memory: [...named, ...memory].slice(0, 6) };
   }
 
   /**
