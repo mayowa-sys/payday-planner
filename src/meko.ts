@@ -201,6 +201,23 @@ export class MekoStore implements ContextStore {
     return message.result;
   }
 
+  /**
+   * Sends one request. When the connection itself fails (nothing reached Meko), it tries
+   * again, up to twice: resending cannot store anything twice. Any other failure, where
+   * the request may have arrived, is not retried.
+   */
+  private async send(headers: Record<string, string>, body: string): Promise<Response> {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await this.fetchImpl(this.url, { method: 'POST', headers, body });
+      } catch (e) {
+        const code = String((e as { cause?: { code?: unknown } }).cause?.code ?? '');
+        if (attempt >= 2 || !CONNECT_FAILED.has(code)) throw e;
+        await new Promise((r) => setTimeout(r, 1_000 * (attempt + 1)));
+      }
+    }
+  }
+
   private async post(body: Obj): Promise<{ result?: unknown; error?: { message: string } } | null> {
     const headers: Record<string, string> = {
       'content-type': 'application/json',
@@ -209,7 +226,7 @@ export class MekoStore implements ContextStore {
       'user-agent': 'payday-planner/0.1',
     };
     if (this.session) headers['mcp-session-id'] = this.session;
-    const response = await this.fetchImpl(this.url, { method: 'POST', headers, body: JSON.stringify(body) });
+    const response = await this.send(headers, JSON.stringify(body));
     const session = response.headers.get('mcp-session-id');
     if (session) this.session = session;
     if (response.status === 202 || !('id' in body)) return null;
@@ -366,6 +383,7 @@ export class MekoStore implements ContextStore {
     return { pct: num(qv.pct) ?? null, searches: num(qv.searches) ?? null, strong: num(qv.high) ?? null, todos };
   }
 
+
   /** Only ever clears the planner's own named demo datapack, never one passed in by id. */
   async clear(): Promise<void> {
     if (!this.datapackIdOrName.startsWith('payday-planner')) throw new MekoError('Refusing to clear a datapack the planner did not create.');
@@ -385,6 +403,8 @@ export class MekoStore implements ContextStore {
   }
 }
 
+/** Errors raised before a request is sent, so it is safe to send again. */
+const CONNECT_FAILED = new Set(['UND_ERR_CONNECT_TIMEOUT', 'ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH']);
 const num = (v: unknown) => (typeof v === 'number' ? v : undefined);
 
 /** One Meko memory record → Memory. Only these fields leave this module (no account details). */
