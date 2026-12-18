@@ -149,5 +149,14 @@ describe('recall by name', () => {
     const loans = await planner.recall(plans[0]!.session, 'Which loans do we owe?');
     expect(loans.memory.map((m) => m.text).join('\n')).toMatch(/FairMoney[\s\S]*Carbon|Carbon[\s\S]*FairMoney/);
     expect((await planner.recall(plans[0]!.session, 'hello')).memory).toHaveLength(0);
+    // Search found them, but ranked below six other memories: they still come first.
+    const all = await store.allMemories({ agentId: 'coordinator' });
+    const notes = all.filter((m) => !m.metadata?.fact);
+    const loansAndRent = all.filter((m) => /Carbon|FairMoney|Goal "Rent"/.test(m.text));
+    store.contextSearch = async () => ({ memory: [...notes, ...notes, ...loansAndRent], knowledge: [], conversation: [] });
+    const both = (await planner.recall(plans[0]!.session, 'Where do rent and the loans stand?')).memory.map((m) => m.text);
+    expect(both.slice(0, 3).join('\n')).toMatch(/Rent/);
+    expect(both.slice(0, 3).join('\n')).toMatch(/Carbon/);
+    expect(both.slice(0, 3).join('\n')).toMatch(/FairMoney/);
   });
 });

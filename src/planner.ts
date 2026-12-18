@@ -180,13 +180,11 @@ export class Planner {
     }
     // Search ranks by meaning, and a one-word name like "rent" can rank below other bills.
     // When the family names a bill, goal, loan or earner outright, that fact comes first.
-    const named = working.filter((m) => {
-      const key = keyOf(m);
-      if (current.get(key) !== m || seen.has(key) || ended.has(key) || !mentions(query, m)) return false;
-      seen.add(key);
-      return true;
-    });
-    return { ...hits, memory: [...named, ...memory].slice(0, 6) };
+    // That holds even when search found it lower down, below the six shown.
+    const named = working.filter((m) => current.get(keyOf(m)) === m && !ended.has(keyOf(m)) && mentions(query, m));
+    const first = new Set(named.map(keyOf));
+    const rest = memory.filter((m) => !first.has(keyOf(m)));
+    return { ...hits, memory: [...named.map((m) => ({ ...m, score: memory.find((h) => keyOf(h) === keyOf(m))?.score })), ...rest].slice(0, 6) };
   }
 
   /**
