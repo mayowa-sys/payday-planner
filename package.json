@@ -10,6 +10,7 @@
     "predemo": "npm run predev --silent",
     "demo": "node --env-file=.env --import tsx scripts/demo.ts",
     "test": "vitest run",
+    "metrics": "tsx scripts/metrics.ts",
     "typecheck": "tsc --noEmit"
   },
   "license": "MIT",
