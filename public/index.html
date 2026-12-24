@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Payday Planner: the planner that remembers</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='4' fill='%230f6b4f'/%3E%3Cpath d='M5 12V4m6 8V4M5 4l6 8M3.5 7h9M3.5 9.2h9' stroke='%23fff' stroke-width='1.2' fill='none'/%3E%3C/svg%3E">
 <style>
   :root { --bg:#f7f6f2; --card:#fff; --ink:#1d1d1b; --muted:#6b6a65; --line:#e4e2db; --accent:#0f6b4f; --warn:#a4461d; --soft:#eef5f1; }
   * { box-sizing: border-box; }
@@ -68,6 +69,12 @@
   .pill.shared { background:var(--soft); color:var(--accent); } .pill.private { background:#f6ece6; color:var(--warn); }
   .empty { color:var(--muted); font-size:14px; }
   .err { color:var(--warn); font-size:13px; }
+  .hint { color:var(--muted); font-size:12.5px; margin:8px 0 0; }
+  .tabs button:disabled { opacity:1; color:var(--muted); background:#f3f2ed; cursor:not-allowed; }
+  .old { color:var(--muted); }
+  .old > .what { text-decoration:line-through; text-decoration-color:#bdbbb2; }
+  .pill.was { background:#f1efe8; color:var(--muted); }
+  .loading { color:var(--muted); }
   footer { padding:0 24px 24px; color:var(--muted); font-size:12px; }
 </style>
 </head>
@@ -84,12 +91,13 @@
       <div class="log" id="log"><p class="empty">Pick a session to start. Each one is a month apart; the planner only knows what Meko remembers.</p></div>
       <div class="say">
         <div class="row" id="scripted"></div>
-        <textarea id="text" placeholder="Or say something else (needs a model key)…"></textarea>
+        <textarea id="text" aria-label="Tell the planner something" placeholder="Or tell the planner in your own words…"></textarea>
         <div class="row">
           <button class="act" id="send">Tell the planner</button>
           <button class="ghost" id="reset">Start over</button>
-          <span class="err" id="err"></span>
+          <span class="err" id="err" role="alert"></span>
         </div>
+        <p class="hint">This page's address is your household's own link. Keep it to come back later, or open it on another device.</p>
       </div>
     </div>
   </section>
@@ -97,9 +105,10 @@
     <div class="card">
       <h2 id="planTitle">This month's plan</h2>
       <div id="plan"><p class="empty">No plan yet.</p></div>
-      <div id="trace"></div>
+      <div class="err" id="planErr" role="alert"></div>
+      <div id="trace" aria-live="polite"></div>
       <div class="row" style="margin-top:12px"><span id="whatIfBox"></span></div>
-      <div id="whatIf"></div>
+      <div id="whatIf" aria-live="polite"></div>
     </div>
     <div class="card mems">
       <h2>What Meko holds</h2>
@@ -182,11 +191,14 @@ function folded(text) {
   if (text.length < 220) return `<p>${esc(text)}</p>`;
   return `<p class="clamp">${esc(text)}</p><button class="more" onclick="const p=this.previousElementSibling;p.classList.toggle('clamp');this.textContent=p.classList.contains('clamp')?'Show all':'Show less'">Show all</button>`;
 }
-let info, current = null, plans = {};
+let info, current = null, plans = {}, closed = new Set();
+/** This visitor's household: kept in the page's address, and in this browser for the plain link. */
+let household;
 
 async function call(path, body) {
-  const r = await fetch(path, { method: body === undefined ? 'GET' : 'POST', headers: { 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
-  const data = await r.json();
+  const r = await fetch(path, { method: body === undefined ? 'GET' : 'POST', headers: { 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify({ household, ...body }) })
+    .catch(() => { throw new Error("The planner can't be reached. Check your connection and try again."); });
+  const data = await r.json().catch(() => ({ error: 'The planner is waking up. Try again in a few seconds.' }));
   if (!r.ok) throw new Error(data.error || 'Request failed');
   return data;
 }
@@ -200,8 +212,30 @@ function add(cls, who, html) {
   log.appendChild(d);
   log.scrollTop = log.scrollHeight;
 }
-function busy(on) { for (const b of document.querySelectorAll('button')) b.disabled = on; }
-function fail(e) { $('err').textContent = e.message; busy(false); }
+function busy(on) { for (const b of document.querySelectorAll('button')) b.disabled = on || b.dataset.locked === '1'; }
+function fail(e) { $('err').textContent = e.message; }
+const kept = {
+  read() { try { return localStorage.getItem('household') || undefined; } catch { return undefined; } },
+  save(id) { try { localStorage.setItem('household', id); } catch { /* private window: the address still has it */ } },
+};
+const inAddress = () => /^#h=(.+)$/.exec(location.hash)?.[1];
+
+/** Loads a household, or starts a new one when there is no id. */
+async function enter(id) {
+  const h = await call('/api/household', { household: id });
+  household = h.id;
+  history.replaceState(null, '', '#h=' + household);
+  kept.save(household);
+  current = null; plans = {}; closed = new Set();
+  for (const k of Object.keys(names)) delete names[k];
+  for (const s of h.sessions) { plans[s.number] = s.plan; if (s.closed) closed.add(s.number); }
+  $('log').innerHTML = `<p class="empty">Pick ${h.sessions.length ? 'a session to carry on' : 'December to start'}. Each one is a month apart, and the planner only knows what Meko remembers.</p>`;
+  $('scripted').innerHTML = ''; $('whatIf').innerHTML = ''; $('whatIfBox').innerHTML = '';
+  renderPlan(null); tabs();
+  const last = h.sessions.at(-1);
+  if (last) await openSession(info.story.find((s) => s.number === last.number));
+  else await mems();
+}
 
 function tabs() {
   $('tabs').innerHTML = '';
@@ -209,6 +243,9 @@ function tabs() {
     const b = document.createElement('button');
     b.textContent = `${s.number}. ${s.title}`;
     b.className = current?.number === s.number ? 'on' : '';
+    // Each month starts from how the one before ended.
+    const before = info.story.find((x) => x.number < s.number && !plans[x.number]);
+    if (before) { b.dataset.locked = '1'; b.disabled = true; b.title = `First: ${before.title}`; }
     b.onclick = () => openSession(s);
     $('tabs').appendChild(b);
   }
@@ -217,17 +254,28 @@ function tabs() {
 async function openSession(s) {
   if (current?.number === s.number) return;
   $('err').textContent = '';
+  const before = current;
+  current = s;
+  tabs();
   busy(true);
   try {
-    current = s;
-    tabs();
-    add('family', `Session ${s.number} · ${monthName(s.month)}`, folded(s.opener));
-    const hits = await call('/api/recall', { session: s.number, query: s.opener });
-    const mem = hits.memory;
-    add('recall', 'Remembered from Meko, before anything new is said',
-      mem.length ? `<ul>${mem.map((m) => `<li title="memory ${esc(m.id)}">${esc(m.metadata?.fact ? chip(m.metadata.fact) : m.text.replace(/ \([^()]*\)$/, ''))}</li>`).join('')}</ul>` : '<p><b>Nothing yet.</b> This household is new.</p>');
+    if (plans[s.number]) {
+      // Planned earlier: show it again without another search.
+      add('recall', `Session ${s.number} · ${monthName(s.month)}`, `<p>${closed.has(s.number) ? 'This month is closed.' : 'Picking up where you left off.'} Its plan was rebuilt from what Meko holds.</p>`);
+    } else {
+      add('family', `Session ${s.number} · ${monthName(s.month)}`, folded(s.opener));
+      const { memory: mem, searched } = await call('/api/recall', { session: s.number, query: s.opener });
+      for (const x of info.story) if (x.number < s.number) closed.add(x.number);
+      add('recall', 'Remembered from Meko, before anything new is said',
+        (mem.length ? `<ul>${mem.map((m) => `<li title="memory ${esc(m.id)}">${esc(m.metadata?.fact ? chip(m.metadata.fact) : m.text.replace(/ \([^()]*\)$/, ''))}</li>`).join('')}</ul>` : '<p><b>Nothing yet.</b> This household is new.</p>')
+        + (searched || !mem.length ? '' : '<p class="hint">Meko\'s search wasn\'t available, so these were matched by name.</p>'));
+    }
+    const over = closed.has(s.number);
+    $('text').disabled = over || !info.model;
+    $('send').dataset.locked = over || !info.model ? '1' : '';
+    $('text').placeholder = over ? 'This month is closed.' : info.model ? 'Or tell the planner in your own words…' : 'This copy has no model connected, so use the suggested lines.';
     $('scripted').innerHTML = '';
-    for (const t of s.turns) {
+    for (const t of over ? [] : s.turns) {
       const b = document.createElement('button');
       b.className = 'ghost';
       b.textContent = 'Say: ' + (t.said.length > 70 ? t.said.slice(0, 70) + '…' : t.said);
@@ -244,8 +292,9 @@ async function openSession(s) {
       b.onclick = () => whatIf(s);
       $('whatIfBox').appendChild(b);
     }
+    tabs();
     await mems();
-  } catch (e) { fail(e); }
+  } catch (e) { fail(e); if (!plans[s.number]) { current = before; tabs(); } }
   busy(false);
 }
 
@@ -260,13 +309,14 @@ async function tell(said) {
     add('planner', 'Planner', replyCard(r));
     plans[current.number] = r.plan;
     renderPlan(r.plan);
+    tabs();
     await mems();
   } catch (e) { fail(e); }
   busy(false);
 }
 
 function renderPlan(plan) {
-  $('trace').innerHTML = '';
+  $('trace').innerHTML = ''; $('planErr').textContent = '';
   if (!plan) { $('planTitle').textContent = "This month's plan"; $('plan').innerHTML = '<p class="empty">No plan yet.</p>'; return; }
   $('planTitle').textContent = `${monthName(plan.month)}: ${naira(plan.cashIn)} counted in`;
   const rows = plan.lines.map((l, i) => `<tr class="line ${l.amount < l.wanted && l.priority <= 3 ? 'short' : ''}" data-name="${esc(l.name)}">
@@ -279,55 +329,91 @@ function renderPlan(plan) {
 }
 
 async function explain(name) {
+  $('planErr').textContent = '';
+  $('trace').innerHTML = `<div class="trace loading">Looking up why ${esc(name)} is in the plan…</div>`;
   try {
     const e = await call('/api/explain', { session: current.number, line: name });
     $('trace').innerHTML = `<div class="trace"><b>Why ${esc(e.line.name)}?</b> ${esc(e.line.why)}.
       <div style="margin-top:6px">Proposed by <b>${esc(e.agent)}</b>; funded by the coordinator in priority order.</div>
       ${e.because.length ? e.because.map((b) => `<div class="mem"><code>${esc(b.memoryId)}</code><span>${esc(b.text)}</span></div>`).join('') : '<div class="mem">Default setting: no memory behind it.</div>'}
       ${(e.documents || []).map((d) => `<div class="mem"><code>doc</code><span><b>${esc(d.source)}</b> (knowledge base): ${d.says.map(esc).join(' ')}</span></div>`).join('')}</div>`;
-  } catch (err) { fail(err); }
+  } catch (err) { $('trace').innerHTML = ''; $('planErr').textContent = err.message; }
 }
 
 async function whatIf(s) {
+  $('planErr').textContent = '';
+  $('whatIf').innerHTML = '<div class="trace loading">Planning the month again with that change…</div>';
   try {
     const w = await call('/api/what-if', { session: s.number, facts: s.whatIf.facts });
     $('whatIf').innerHTML = `<div class="trace"><b>${esc(s.whatIf.question)}</b> (not remembered)
       <table>${w.changes.map((c) => `<tr><td>${esc(c.name)}</td><td class="n">${naira(c.before)}</td><td class="n">→ ${naira(c.after)}</td></tr>`).join('')}</table>
       ${w.after.notes.length ? `<ul class="notes">${w.after.notes.map((n) => `<li>${esc(n)}</li>`).join('')}</ul>` : ''}</div>`;
-  } catch (err) { fail(err); }
+  } catch (err) { $('whatIf').innerHTML = ''; $('planErr').textContent = err.message; }
+}
+
+/** Which facts no longer hold, and the month that changed them. Preferences add up, so they stay. */
+function outdated(facts) {
+  const month = (m) => MONTHS[Number(m.metadata.month.slice(5, 7)) - 1];
+  const was = new Map(), latest = new Map();
+  for (const m of facts) {
+    const key = m.metadata.key, ends = m.metadata.fact.kind === 'ended';
+    if (key === 'preferences' || key.startsWith('event:')) continue;
+    const target = ends ? m.metadata.fact.value.key : key;
+    const old = latest.get(target);
+    if (old) was.set(old.id, ends ? `ended in ${month(m)}` : m.metadata.closes ? `replaced when ${month(m)} closed` : `replaced in ${month(m)}`);
+    if (ends) latest.delete(target); else latest.set(target, m);
+  }
+  return was;
 }
 
 async function mems() {
-  const { working, history } = await call('/api/memory');
+  const { working, history } = await call('/api/memory', {});
   const clean = (t) => t.replace(/ \([^()]*\)$/, '');
-  const li = (m) => `<li>${esc(clean(m.text))} <code>${esc(m.id.slice(0, 8))}</code><span class="pill shared">${esc(m.agentId)}</span></li>`;
   const facts = working.filter((m) => m.metadata?.app === 'payday-planner');
+  const was = outdated(facts);
+  const li = (m) => `<li class="${was.has(m.id) ? 'old' : ''}" title="${esc(m.text)}"><span class="what">${esc(clean(m.text))}</span> <code>${esc(m.id.slice(0, 8))}</code><span class="pill shared">${esc(m.agentId)}</span>${was.has(m.id) ? `<span class="pill was">${esc(was.get(m.id))}</span>` : ''}</li>`;
   const notes = working.filter((m) => m.metadata?.app === 'payday-planner-note');
   const parts = [];
-  if (facts.length) parts.push(`<details open><summary><b>Household facts</b>: ${facts.length}, each written by the specialist that owns it</summary><ul>${facts.map(li).join('')}</ul></details>`);
+  if (facts.length) parts.push(`<details open><summary><b>Household facts</b>: ${facts.length - was.size} now${was.size ? `, ${was.size} replaced and kept as history` : ''}. Each was written by the specialist that owns it</summary><ul>${facts.map(li).join('')}</ul></details>`);
   if (notes.length) parts.push(`<details><summary><b>Specialists' notes</b>: ${notes.length}</summary><ul>${notes.map(li).join('')}</ul></details>`);
   if (history.length) parts.push(`<details open><summary><b>History</b>: closed months, promoted to the datapack's knowledge</summary><ul>${history.map(li).join('')}</ul></details>`);
-  const [docs, q] = await Promise.all([call('/api/documents').catch(() => null), call('/api/quality').catch(() => null)]);
+  const docs = facts.length ? await call('/api/documents', {}).catch(() => null) : null;
   if (docs?.documents?.length) parts.push(`<details><summary><b>Household documents</b>: ${docs.documents.length} in the knowledge base, searched when you ask "why?"</summary><ul>${docs.documents.map((d) => `<li>${esc(d.filename)} <span class="pill shared">${esc(d.agent)}</span> ${esc(d.state)}</li>`).join('')}</ul></details>`);
-  if (q?.quality && q.quality.pct !== null) parts.push(`<details><summary><b>Context quality</b> (Meko self-learning): ${q.quality.pct}% of ${q.quality.searches} recent searches found a strong match</summary><ul>${q.quality.todos.map((t) => `<li>${esc(t.title)}${t.examples.length ? `<br><small>e.g. “${esc(t.examples[0].query)}”</small>` : ''}</li>`).join('')}</ul></details>`);
+  if (facts.length && info.kind === 'meko') parts.push('<details id="quality"><summary><b>Search quality</b>: Meko\'s own report on this datapack</summary><div class="loading">Asking Meko…</div></details>');
   $('mems').innerHTML = parts.join('') || '<p class="empty">Nothing yet.</p>';
+  if ($('quality')) $('quality').ontoggle = () => quality($('quality').querySelector('div'));
+}
+
+/** Fetched only when someone opens it. */
+async function quality(box) {
+  if (!box.classList.contains('loading')) return;
+  try {
+    const { quality: q } = await call('/api/quality', {});
+    box.innerHTML = q && q.pct !== null
+      ? `<p>${q.pct}% of ${q.searches} recent searches found a strong match. That covers every household in the demo. The questions it did worst on:</p><ul>${q.todos.map((t) => `<li>${esc(t.title)}${t.examples.length ? `<br><small>e.g. “${esc(t.examples[0].query)}”</small>` : ''}</li>`).join('')}</ul>`
+      : 'Meko has no report yet.';
+    box.classList.remove('loading');
+  } catch (e) { box.textContent = e.message; }
 }
 
 $('send').onclick = () => { const t = $('text').value.trim(); if (t) { $('text').value = ''; tell(t); } };
+// Starting over makes a new household. The old one stays in Meko, at its own address.
 $('reset').onclick = async () => {
-  await call('/api/reset', {});
-  current = null; plans = {};
-  for (const k of Object.keys(names)) delete names[k];
-  $('log').innerHTML = '<p class="empty">Fresh start. Pick session 1.</p>';
-  $('scripted').innerHTML = ''; renderPlan(null); $('whatIf').innerHTML = ''; $('whatIfBox').innerHTML = '';
-  tabs(); mems();
+  $('err').textContent = '';
+  busy(true);
+  try { await enter(undefined); } catch (e) { fail(e); }
+  busy(false);
 };
+addEventListener('hashchange', () => { if (inAddress() !== household) location.reload(); });
 
 (async () => {
   info = await call('/api/info');
-  $('store').textContent = `Memory: ${info.store}${info.model ? ' · model: ' + info.model : ' · no model key: scripted lines only'}`;
+  $('store').textContent = `Memory: ${info.store}${info.model ? ' · model: ' + info.model : ' · no model connected: suggested lines only'}`;
   tabs();
-})();
+  busy(true);
+  await enter(inAddress() ?? kept.read());
+  busy(false);
+})().catch((e) => { busy(false); fail(e); });
 </script>
 </body>
 </html>

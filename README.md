@@ -15,7 +15,8 @@ An entry for YugabyteDB's **ContextCon** hackathon, theme 05 (Financial Planning
 | What-if planner | Re-plans with a hypothetical fact without remembering it ("What if Tunde gets no design work?"). |
 | The family's own papers | The tenancy agreement, both loan agreements and the school fees schedule (synthetic, in `knowledge/`) are uploaded to the datapack's knowledge base (`knowledgebase_upload_document`, then `knowledgebase_document_status` until indexed). Each is filed by the specialist that owns it, and Meko skips files it already has. **why?** quotes what they say about deadlines and penalties (`knowledgebase_search`), e.g. rent's ₦90,000 late charge after 15 March. |
 | Finding gaps | The memory panel can open Meko's self-learning report (`selflearning_status`), which lists the questions recent searches answered poorly. We haven't shown the score improving: a question about how it is worked out is open as [yugabyte/meko#588](https://github.com/yugabyte/meko/issues/588). |
-| Memory carries over 3+ sessions | Closing a month writes the new savings and loan balances back to memory, so the next session starts from them. It assumes the family paid what the plan said; nobody confirms each payment. The month's summary is promoted (`memory_promote`) into the datapack's knowledge as household history. |
+| One household per visitor | Each visitor gets an id nobody can guess, kept in the page's address (`#h=…`). Every memory carries it. The server holds nothing Meko doesn't, so when the free host stops it, the next visit rebuilds the months and their plans from memory. **Start over** makes a new household and deletes nothing. |
+| Memory carries over 3+ sessions | Closing a month writes the new savings and loan balances back to memory, so the next session starts from them. It assumes the family paid what the plan said; nobody confirms each payment. Closing is safe to repeat: if Meko fails halfway, trying again gives the same balances. The month's summary is promoted (`memory_promote`) into the datapack's knowledge as household history. |
 
 ### Every part of Meko it uses
 
@@ -52,24 +53,28 @@ With no keys set, it uses an in-memory stand-in that follows Meko's rules, and o
 - `MEKO_API_KEY`: a `mko_tkn_…` key from Meko Cloud (or a local `meko start`, with `MEKO_MCP_URL=http://127.0.0.1:7777/mcp`)
 - `LLM_API_KEY`: any OpenAI-compatible endpoint (default OpenRouter); lets the family type freely. Free models are rate-limited, so the planner retries and, on OpenRouter, falls back to other free models (`LLM_FALLBACK_MODELS`, comma-separated, to change them)
 
+If your Meko account can't create a datapack (some new accounts can't at the moment: [#589](https://github.com/yugabyte/meko/issues/589), [#590](https://github.com/yugabyte/meko/issues/590)), set `MEKO_DATAPACK_ID` to one you already have. The planner only adds to it.
+
 ## Notes on Meko
 
 Checked against Meko Cloud in December 2026:
 - Every tool call needs a `conversation_id`, including `datapack_list`. The planner opens a setup conversation, then finds or creates its own datapack, `payday-planner-demo`.
 - Some failures come back as a normal reply with an `error` field; the client treats those as errors.
 - `memory_add` keeps text exactly, but `memory_get_all` doesn't return metadata. Each memory carries its structured fact in a tag at the end of its text (`⟦pp:{...}⟧`), added and removed in `src/meko.ts`.
-- `memory_delete_all` only deletes one agent's memories per call. The demo clears its own datapack (agent by agent) at the start of each run and on **Start over**, so the household starts fresh. It never clears a datapack given by `MEKO_DATAPACK_ID`.
+- `memory_delete_all` deletes one agent's memories, and a large delete can come back `complete: false`, so the client repeats it until nothing is left. Only the measurement script deletes anything, and only in a datapack kept for measurements.
+- `memory_get_all` lists the newest memories first, 100 a page. A household's id holds the time it was made, so the planner stops paging once it reaches older ones.
 - Meko also learns plain-English memories of its own from what it's given. Recall keeps to the planner's tagged facts and always shows the current version of each one.
 - Small documents are indexed as one chunk, titled `Section: <first heading>`, and bullet lines can come back run together; the planner splits them back into sentences before quoting.
 - In testing, `context_search` sometimes returned an empty knowledge bucket for a question that `knowledgebase_search` answered from the same document, so explanations use `knowledgebase_search` directly.
-- Each demo run tags its memories with a run id, as a second guard against mixing runs.
+- Search covers the whole datapack, so other households can fill the results. Recall drops anything that isn't this household's, then adds matches by name and by word from its own memory.
 
 ## Layout
 
 - `src/meko.ts`: `ContextStore`. `MekoStore` talks to Meko's MCP endpoint (JSON-RPC over streamable HTTP); `MemoryStore` is the stand-in.
 - `src/profile.ts`: facts ⇄ memories, and rebuilding the household from them (newest per key wins).
 - `src/plan.ts`: the specialists, the coordinator, gap suggestions, what-if comparison.
-- `src/planner.ts`: sessions, extraction, memory ownership and sharing, traces, month close.
+- `src/planner.ts`: sessions, extraction, memory ownership and sharing, traces, month close, rebuilding months from memory.
+- `src/visit.ts`: one visitor's household. `src/household-id.ts`: its id. `src/limits.ts`: daily limits, because Meko's free allowance is one-time.
 - `src/story.ts`, `src/household.ts`: the three-session demo.
 - `knowledge/`: the household's documents (synthetic), uploaded to the knowledge base.
 - `src/server.ts`, `public/index.html`: the web app.
