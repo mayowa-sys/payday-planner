@@ -13,6 +13,7 @@
 import { readdir, readFile, mkdir, writeFile } from 'node:fs/promises';
 import { HOUSEHOLD } from '../src/household.js';
 import { type ContextStore, MekoStore, MemoryStore } from '../src/meko.js';
+import type { Plan } from '../src/plan.js';
 import { Planner } from '../src/planner.js';
 import { STORY } from '../src/story.js';
 
@@ -58,17 +59,20 @@ let lastSession = null as Awaited<ReturnType<Planner['startSession']>> | null;
 for (const s of STORY) {
   const session = await planner.startSession(s.number, s.month, s.title);
   lastSession = session;
+  let last: Plan | null = null;
   const recalled = await planner.recall(session, s.opener);
-  const sent = [...recalled.memory.map((m) => m.text), ...recalled.knowledge.map((k) => k.text)];
+  const sent = recalled.memory.map((m) => m.text);
   // For comparison: every earlier turn, every memory and every document.
   const everything = [...transcript, ...(await store.allMemories({ agentId: 'coordinator' })).map((m) => m.text)];
   const full = sum(everything) + docTokens;
   const used = sum(sent);
-  rows.push(`| ${s.number}. ${s.title} | ${recalled.memory.length} memories, ${recalled.knowledge.length} passages | ${used.toLocaleString()} | ${full.toLocaleString()} | ${recalled.memory.length ? `${Math.round((1 - used / full) * 100)}%` : 'first visit, nothing to recall yet'} |`);
+  rows.push(`| ${s.number}. ${s.title} | ${recalled.memory.length} memories | ${used.toLocaleString()} | ${full.toLocaleString()} | ${recalled.memory.length ? `${Math.round((1 - used / full) * 100)}%` : 'first visit, nothing to recall yet'} |`);
   for (const t of s.turns) {
-    await planner.tell(session, t.said, t.facts);
+    last = (await planner.tell(session, t.said, t.facts)).plan;
     transcript.push(t.said);
   }
+  // Each month closes before the next one opens, as in the app.
+  if (last && s !== STORY.at(-1)) await planner.closeMonth(session, last);
 }
 
 const hit = async (probes: typeof MEMORY_PROBES, search: (q: string) => Promise<string[]>) => {

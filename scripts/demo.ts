@@ -1,5 +1,6 @@
 // Runs the three-session story in the terminal. Uses Meko when MEKO_API_KEY is set
-// (Cloud or local), otherwise the in-memory stand-in.
+// (Cloud or local), otherwise the in-memory stand-in. Each run is a new household, so
+// nothing from an earlier run is read or deleted.
 import { storeFromEnv } from '../src/config.js';
 import { HOUSEHOLD } from '../src/household.js';
 import { Planner } from '../src/planner.js';
@@ -8,8 +9,6 @@ import { STORY } from '../src/story.js';
 
 const { store, label } = storeFromEnv(process.env);
 console.log(`Context store: ${label}`);
-// Each demo run starts the household fresh (the demo datapack only holds synthetic data).
-if (process.env.MEKO_DATAPACK_ID === undefined || process.env.MEKO_DATAPACK_ID === '') await store.clear();
 console.log('');
 const planner = new Planner(store, HOUSEHOLD);
 

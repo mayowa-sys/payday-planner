@@ -10,10 +10,11 @@
 //   starts from where this one ended, and promotes a summary of the month into
 //   the datapack's knowledge as household history.
 
-import type { ContextHits, ContextStore, Memory, Passage } from './meko.js';
+import { bornAt, newHouseholdId } from './household-id.js';
+import type { ContextStore, Memory, Passage } from './meko.js';
 import { EXTRACT_SYSTEM, type Llm, parseFacts } from './llm.js';
 import { type AgentId, compare, extraDebtTarget, makePlan, type Plan, type PlanLine } from './plan.js';
-import { buildProfile, describe, type FactValue, factMemory, naira, type Profile } from './profile.js';
+import { buildProfile, describe, type FactValue, factKey, factMemory, naira, type Profile } from './profile.js';
 
 export const AGENTS: Record<AgentId, string> = {
   coordinator: 'Coordinator: merges the specialists and funds the month',
@@ -51,8 +52,21 @@ export interface Stored {
   fact: FactValue;
 }
 
+export interface Recalled {
+  /** This household's memories only, best first. */
+  memory: Memory[];
+  /** False when Meko's search wasn't available and only names and words were matched. */
+  searched: boolean;
+}
+
+/** One month as memory tells it: what was planned, and whether it has been closed. */
+export interface Month {
+  month: string;
+  plan: Plan;
+  closed: boolean;
+}
+
 export interface TurnResult {
-  recalled: ContextHits;
   facts: FactValue[];
   rejected: number;
   stored: Stored[];
@@ -107,12 +121,13 @@ export function relevantSentences(passage: Passage, lineName: string): string[] 
 
 /**
  * True when the question names this memory's bill, goal, earner or lender ("rent",
- * "FairMoney"), or asks about loans in general and this memory is a loan.
+ * "FairMoney"), or asks about loans or bills in general and this memory is one.
  */
 export function mentions(query: string, memory: Memory): boolean {
   const fact = memory.metadata?.fact as { kind?: string; value?: Record<string, unknown> } | undefined;
   if (!fact?.value) return false;
   if (fact.kind === 'debt' && /\b(loans?|debts?|owe)\b/i.test(query)) return true;
+  if (fact.kind === 'bill' && /\bbills?\b/i.test(query)) return true;
   const name = fact.value.name ?? fact.value.lender ?? fact.value.who;
   if (typeof name !== 'string' || name.length < 3) return false;
   const words = name.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 3);
@@ -127,8 +142,8 @@ export class Planner {
     private readonly household: string,
     private readonly llm: Llm | null = null,
     private readonly today: () => string = () => new Date().toISOString().slice(0, 10),
-    /** Keeps one demo run's memories apart from earlier runs in the same datapack. */
-    readonly run: string = Date.now().toString(36),
+    /** The household's id. Every memory carries it, so a restart finds them again and households never mix. */
+    readonly run: string = newHouseholdId(),
   ) {}
 
   /**
@@ -161,18 +176,28 @@ export class Planner {
   }
 
   /** What the team already knows that bears on this message: memory carrying over between sessions. */
-  async recall(session: Session, query: string): Promise<ContextHits> {
-    const hits = await this.store.contextSearch({ query, agentId: 'coordinator', conversationId: session.conversationId, limit: 20 });
+  async recall(session: Session, query: string): Promise<Recalled> {
+    const [working, hits] = await Promise.all([
+      this.workingMemory(),
+      // Memory is still there when search isn't (used up, or Meko is busy), so carry on without it.
+      this.store.contextSearch({ query, agentId: 'coordinator', conversationId: session.conversationId, limit: 20 }).then(
+        (h) => h.memory,
+        (e: unknown) => {
+          console.warn(`Recall without Meko's search: ${e instanceof Error ? e.message : String(e)}`);
+          return null;
+        },
+      ),
+    ]);
     // Search finds the topic; show what's true now. A hit on a fact that a later
     // memory replaced (or that isn't indexed yet) is swapped for the current one.
-    const working = await this.workingMemory();
     const keyOf = (m: Memory) => (typeof m.metadata?.key === 'string' ? m.metadata.key : m.id);
     const current = new Map<string, Memory>();
     for (const m of working) current.set(keyOf(m), m);
     const ended = new Set(working.flatMap((m) => (m.metadata?.fact as { kind?: string; value?: { key?: string } } | undefined)?.kind === 'ended' ? [String((m.metadata!.fact as { value: { key: string } }).value.key)] : []));
     const seen = new Set<string>();
     const memory: Memory[] = [];
-    for (const hit of hits.memory) {
+    for (const hit of hits ?? []) {
+      // The datapack holds every visitor's household; only this one's may be shown.
       if (hit.metadata?.run !== this.run) continue;
       const key = keyOf(hit);
       const now = current.get(key);
@@ -186,7 +211,16 @@ export class Planner {
     const named = working.filter((m) => current.get(keyOf(m)) === m && !ended.has(keyOf(m)) && mentions(query, m));
     const first = new Set(named.map(keyOf));
     const rest = memory.filter((m) => !first.has(keyOf(m)));
-    return { ...hits, memory: [...named.map((m) => ({ ...m, score: memory.find((h) => keyOf(h) === keyOf(m))?.score })), ...rest].slice(0, 6) };
+    // Other households can fill the search results, so match words in this one's memory as well.
+    const shown = new Set([...first, ...rest.map(keyOf)]);
+    const alike = working
+      .filter((m) => current.get(keyOf(m)) === m && !ended.has(keyOf(m)) && !shown.has(keyOf(m)) && (m.metadata?.fact as { kind?: string } | undefined)?.kind !== 'ended')
+      .map((m) => ({ m, n: wordsInCommon(query, m.text) }))
+      .filter((x) => x.n > 0)
+      .sort((a, b) => b.n - a.n)
+      .map((x) => x.m);
+    const scored = named.map((m) => ({ ...m, score: memory.find((h) => keyOf(h) === keyOf(m))?.score }));
+    return { memory: [...scored, ...rest, ...alike].slice(0, 6), searched: hits !== null };
   }
 
   /**
@@ -194,7 +228,6 @@ export class Planner {
    * `facts` skips the model (the offline demo and tests pass them in).
    */
   async tell(session: Session, said: string, given?: (FactValue | { fact: FactValue; said: string })[]): Promise<TurnResult> {
-    const recalled = await this.recall(session, said);
     let rejected = 0;
     let quoted: { fact: FactValue; said: string }[];
     if (given) {
@@ -208,7 +241,7 @@ export class Planner {
     const stored = await this.rememberQuoted(session, quoted);
     const { plan, artifact } = await this.planMonth(session, said);
     const remarks = await this.remarks(session.month, stored);
-    return { recalled, facts, rejected, stored, plan, reply: [summarise(plan, stored), ...remarks].join('\n'), remarks, artifact };
+    return { facts, rejected, stored, plan, reply: [summarise(plan, stored), ...remarks].join('\n'), remarks, artifact };
   }
 
   /**
@@ -218,7 +251,7 @@ export class Planner {
   private async remarks(month: string, stored: Stored[]): Promise<string[]> {
     const requests = stored.filter((s) => s.fact.kind === 'ended' || (s.fact.kind === 'preferences' && s.fact.value.putFirst?.length));
     if (!requests.length) return [];
-    const memories = await this.memories();
+    const memories = during(await this.memories(), month);
     const planFrom = (list: Memory[]) => makePlan(buildProfile(this.household, list), month);
     const now = planFrom(memories);
     return requests.flatMap(({ fact, memoryId }) => {
@@ -258,7 +291,7 @@ export class Planner {
     return this.rememberQuoted(session, facts.map((fact) => ({ fact, said })));
   }
 
-  private async rememberQuoted(session: Session, quoted: { fact: FactValue; said: string }[]): Promise<Stored[]> {
+  private async rememberQuoted(session: Session, quoted: { fact: FactValue; said: string }[], extra: Record<string, unknown> = {}): Promise<Stored[]> {
     // Order comes from the stamp, so the writes can go to Meko in parallel.
     return Promise.all(
       quoted.map(async ({ fact, said }) => {
@@ -268,28 +301,28 @@ export class Planner {
           text,
           agentId: agent,
           conversationId: session.conversationId,
-          metadata: { ...metadata, at: this.stamp(), session: session.number, run: this.run },
+          metadata: { ...metadata, at: this.stamp(), session: session.number, month: session.month, run: this.run, ...extra },
         });
         return { agent, memoryId, text, fact };
       }),
     );
   }
 
-  /** Every fact in this run's memory, oldest first. */
+  /** Every fact in this household's memory, oldest first. */
   async memories(): Promise<Memory[]> {
     return (await this.workingMemory()).filter((m) => m.metadata?.app === 'payday-planner');
   }
 
-  /** Facts and notes in this run's working memory, oldest first. */
+  /** Facts and notes in this household's working memory, oldest first. */
   async workingMemory(): Promise<Memory[]> {
-    const all = await this.store.allMemories({ agentId: 'coordinator' });
+    const all = await this.store.allMemories({ agentId: 'coordinator', since: bornAt(this.run) });
     const at = (m: Memory) => Number(m.metadata?.at ?? 0);
     return all.filter((m) => m.metadata?.run === this.run).sort((a, b) => at(a) - at(b));
   }
 
   /** Closed months, promoted to the datapack's knowledge. */
   async history(): Promise<Memory[]> {
-    const all = await this.store.promotedMemories({});
+    const all = await this.store.promotedMemories({ since: bornAt(this.run) });
     return all.filter((m) => m.metadata?.run === this.run).sort((a, b) => Number(a.metadata?.at ?? 0) - Number(b.metadata?.at ?? 0));
   }
 
@@ -297,9 +330,20 @@ export class Planner {
     return buildProfile(this.household, await this.memories());
   }
 
+  /**
+   * Every month this household has planned, rebuilt from Meko alone. The plan is plain code
+   * over memories, so replaying what was known in a month gives that month's plan again.
+   */
+  async months(): Promise<Month[]> {
+    const [working, history] = await Promise.all([this.workingMemory(), this.history()]);
+    const closed = new Set(history.map((m) => m.metadata?.month));
+    const told = new Set(working.filter((m) => m.metadata?.closes === undefined && typeof m.metadata?.month === 'string').map((m) => m.metadata!.month as string));
+    return [...told].sort().map((month) => ({ month, plan: makePlan(buildProfile(this.household, during(working, month)), month), closed: closed.has(month) }));
+  }
+
   /** The coordinator funds the month, stores the plan, and records a trace of every decision. */
   async planMonth(session: Session, input: string): Promise<{ plan: Plan; artifact: string }> {
-    const profile = await this.profile();
+    const profile = buildProfile(this.household, during(await this.memories(), session.month));
     const plan = makePlan(profile, session.month);
     const artifact = await this.store.putArtifact({
       filename: `plan-${session.month}.json`,
@@ -353,11 +397,16 @@ export class Planner {
   }
 
   /**
-   * End of the month: write what was actually paid into savings and loans back to memory,
-   * so the next session's plan starts from the new balances.
+   * End of the month: write the new savings and loan balances back to memory, taking the
+   * plan as followed, so the next session's plan starts from them.
+   *
+   * Safe to repeat. The balances are worked out from what was known before the month
+   * closed, never from what an earlier attempt wrote, and steps already done are skipped.
    */
   async closeMonth(session: Session, plan: Plan): Promise<Stored[]> {
-    const profile = await this.profile();
+    const [working, history] = await Promise.all([this.workingMemory(), this.history()]);
+    if (history.some((m) => m.metadata?.month === plan.month)) return [];
+    const profile = buildProfile(this.household, during(working, plan.month));
     const facts: FactValue[] = [];
     for (const g of profile.goals) {
       const paid = plan.lines.find((l) => l.area === 'savings' && l.name === g.name)?.amount ?? 0;
@@ -371,10 +420,16 @@ export class Planner {
       const balance = Math.max(0, d.balance + interest - paid);
       if (balance !== d.balance) facts.push({ kind: 'debt', value: { ...stripSource(d), balance } });
     }
-    const stored = await this.remember(session, facts, `${plan.month} closed: payments made as planned`);
+    const written = new Set(working.filter((m) => m.metadata?.closes === plan.month).map((m) => m.metadata?.key));
+    const stored = await this.rememberQuoted(
+      session,
+      facts.filter((f) => !written.has(factKey(f))).map((fact) => ({ fact, said: `${plan.month} closed: payments made as planned` })),
+      { closes: plan.month },
+    );
     // The month itself becomes history: a summary promoted into the datapack's knowledge.
     const paid = plan.lines.filter((l) => l.amount > 0).map((l) => `${l.name} ${naira(l.amount)}`).join(', ');
-    const summaryId = await this.store.addMemory({
+    const waiting = working.find((m) => m.metadata?.app === 'payday-planner-history' && m.metadata.month === plan.month);
+    const summaryId = waiting?.id ?? await this.store.addMemory({
       text: `${plan.month} closed for the ${this.household.replace(/-/g, ' ')}: ${naira(plan.cashIn)} counted in; paid ${paid}.${plan.shortfall ? ` Short by ${naira(plan.shortfall)}.` : ''}`,
       agentId: 'coordinator',
       conversationId: session.conversationId,
@@ -386,7 +441,7 @@ export class Planner {
 
   /** A what-if: the plan if these facts were true, without remembering them. */
   async whatIf(month: string, facts: FactValue[]) {
-    const memories = await this.memories();
+    const memories = during(await this.memories(), month);
     const extra = facts.map((fact, i) => {
       const { text, metadata } = factMemory(fact, 'what-if');
       return { id: `what-if-${i}`, text, agentId: ownerOf(fact), shared: true, metadata } satisfies Memory;
@@ -399,6 +454,22 @@ export class Planner {
   private stamp(): number {
     return Date.now() * 1000 + (this.seq++ % 1000);
   }
+}
+
+/** What memory held while a month was being planned: everything up to it, but not what closing it wrote. */
+function during(memories: Memory[], month: string): Memory[] {
+  return memories.filter((m) => {
+    const of = String(m.metadata?.month ?? '');
+    return of < month || (of === month && m.metadata?.closes !== month);
+  });
+}
+
+const COMMON = new Set(['what', 'when', 'where', 'which', 'about', 'this', 'that', 'with', 'from', 'have', 'does', 'much', 'your', 'every', 'month', 'remember', 'remind', 'money']);
+/** How many telling words of a question appear in a memory. */
+function wordsInCommon(query: string, text: string): number {
+  const words = (s: string) => new Set((s.toLowerCase().match(/[a-z]{4,}/g) ?? []).filter((w) => !COMMON.has(w)).map((w) => w.replace(/s$/, '')));
+  const there = words(text);
+  return [...words(query)].filter((w) => there.has(w)).length;
 }
 
 function stripSource<T extends { source: string }>(x: T): Omit<T, 'source'> {

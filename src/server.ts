@@ -1,67 +1,24 @@
 // The demo web app: play the three sessions, talk to the planner, ask "why?" and "what if?".
+//
+// Each visitor has their own household, named by an id in the page's address. The server keeps
+// nothing that Meko doesn't have, so it can stop and start at any time.
 import { readdir, readFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { extname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { llmFromEnv, storeFromEnv } from './config.js';
 import { HOUSEHOLD } from './household.js';
-import { checkFact } from './llm.js';
+import { isHouseholdId, newHouseholdId } from './household-id.js';
+import { DAILY, LimitReached, type Limits, Meter, metered } from './limits.js';
+import { checkFact, type Llm } from './llm.js';
 import type { ContextStore } from './meko.js';
-import type { Plan } from './plan.js';
-import { AGENTS, Planner, type Session, type TurnResult } from './planner.js';
+import { AGENTS, Planner } from './planner.js';
 import { STORY } from './story.js';
+import { OutOfOrder, Visits } from './visit.js';
 
 const PUBLIC = fileURLToPath(new URL('../public/', import.meta.url));
 const KNOWLEDGE = fileURLToPath(new URL('../knowledge/', import.meta.url));
-
-/** The household's papers, uploaded to Meko's knowledge base once per server. */
-let documents: Promise<{ filename: string; state: string; agent: string }[]> | null = null;
-function loadDocuments() {
-  documents ??= (async () => {
-    const files = (await readdir(KNOWLEDGE)).filter((f) => f.endsWith('.md')).sort();
-    const docs = await Promise.all(files.map(async (filename) => ({ filename, content: await readFile(join(KNOWLEDGE, filename), 'utf8') })));
-    return state.planner.loadDocuments(docs);
-  })();
-  documents.catch((e) => {
-    console.error(e);
-    documents = null;
-  });
-  return documents;
-}
-const TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml' };
-
-interface State {
-  store: ContextStore;
-  label: string;
-  planner: Planner;
-  sessions: Map<number, { session: Session; plan?: Plan; log: { said: string; result: Omit<TurnResult, 'plan'> }[]; closed: boolean }>;
-}
-
-const llm = llmFromEnv(process.env);
-let state = fresh();
-
-function fresh(): State {
-  const { store, label } = storeFromEnv(process.env);
-  return { store, label, planner: new Planner(store, HOUSEHOLD, llm), sessions: new Map() };
-}
-
-async function open(n: number) {
-  let s = state.sessions.get(n);
-  if (s) return s;
-  const story = STORY.find((x) => x.number === n);
-  if (!story) throw new HttpError(404, 'No such session.');
-  // Close earlier months first, so this session starts where the last one ended.
-  for (const prev of state.sessions.values()) {
-    if (!prev.closed && prev.plan && prev.session.number < n) {
-      await state.planner.closeMonth(prev.session, prev.plan);
-      prev.closed = true;
-    }
-  }
-  await loadDocuments().catch(() => null); // the plan still works without them; "why" just cites less
-  s = { session: await state.planner.startSession(n, story.month, story.title), log: [], closed: false };
-  state.sessions.set(n, s);
-  return s;
-}
+const TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png' };
 
 class HttpError extends Error {
   constructor(readonly status: number, message: string) {
@@ -69,56 +26,106 @@ class HttpError extends Error {
   }
 }
 
-async function api(path: string, body: Record<string, unknown>): Promise<unknown> {
-  switch (path) {
-    case '/api/info':
-      return { store: state.label, kind: state.store.kind, model: llm ? process.env.LLM_MODEL || 'default' : null, story: STORY, agents: AGENTS };
-    case '/api/reset':
-      state = fresh();
-      documents = null;
-      if (!process.env.MEKO_DATAPACK_ID) await state.store.clear();
-      return { ok: true };
-    case '/api/recall': {
-      const s = await open(Number(body.session));
-      return state.planner.recall(s.session, String(body.query ?? '').slice(0, 500));
-    }
-    case '/api/tell': {
-      const s = await open(Number(body.session));
-      if (s.closed) throw new HttpError(409, 'That month is closed. Start the next session.');
-      const said = String(body.said ?? '').slice(0, 2000);
-      const story = STORY.find((x) => x.number === s.session.number);
-      // Scripted turns carry their facts; free text goes to the model.
-      const scripted = story?.turns.find((t) => t.said === said);
-      if (!scripted && !llm) throw new HttpError(400, 'No model key is set (LLM_API_KEY), so only the scripted lines work.');
-      const result = await state.planner.tell(s.session, said, scripted?.facts);
-      s.plan = result.plan;
-      const { plan: _p, ...rest } = result;
-      s.log.push({ said, result: rest });
-      return result;
-    }
-    case '/api/explain': {
-      const s = await open(Number(body.session));
-      if (!s.plan) throw new HttpError(400, 'No plan yet in this session.');
-      return state.planner.explain(s.plan, String(body.line ?? ''));
-    }
-    case '/api/what-if': {
-      const s = await open(Number(body.session));
-      const facts = (Array.isArray(body.facts) ? body.facts : []).map(checkFact);
-      if (!facts.length || facts.some((f) => f === null)) throw new HttpError(400, 'Each what-if fact must be valid.');
-      return state.planner.whatIf(s.session.month, facts as NonNullable<(typeof facts)[number]>[]);
-    }
-    case '/api/documents':
-      return { documents: await loadDocuments() };
-    case '/api/quality':
-      // Meko's self-learning report: how well recent searches in this datapack were answered.
-      return { quality: await state.store.quality({}) };
-    case '/api/memory':
-      // This run's working memory (facts and notes, with the agent that wrote each) and promoted history.
-      return { working: await state.planner.workingMemory(), history: await state.planner.history() };
-    default:
-      throw new HttpError(404, 'Not found.');
-  }
+export interface AppOptions {
+  store: ContextStore;
+  label: string;
+  llm: Llm | null;
+  /** Daily limits per visitor and for the site; false for none. */
+  limits: Limits | false;
 }
+
+function makeApi(options: AppOptions) {
+  const { label, llm } = options;
+  const meter = new Meter(options.limits);
+  const store = metered(options.store, meter);
+  const visits = new Visits(store, llm);
+
+  /** The households' papers, uploaded to Meko's knowledge base once per server. They are the same for everyone. */
+  let documents: ReturnType<Planner['loadDocuments']> | null = null;
+  function loadDocuments() {
+    documents ??= (async () => {
+      const files = (await readdir(KNOWLEDGE)).filter((f) => f.endsWith('.md')).sort();
+      const docs = await Promise.all(files.map(async (filename) => ({ filename, content: await readFile(join(KNOWLEDGE, filename), 'utf8') })));
+      return new Planner(store, HOUSEHOLD).loadDocuments(docs);
+    })();
+    documents.catch((e) => {
+      console.error(e);
+      documents = null;
+    });
+    return documents;
+  }
+
+  async function api(path: string, body: Record<string, unknown>): Promise<unknown> {
+    if (path === '/api/info') return { store: label, kind: store.kind, model: llm ? process.env.LLM_MODEL || 'default' : null, story: STORY, agents: AGENTS };
+    // A page with no household yet, or one starting over, gets a new one. The old one stays in Meko.
+    if (path === '/api/household' && body.household == null) return { id: newHouseholdId(), sessions: [] };
+    if (!ROUTES.has(path)) throw new HttpError(404, 'Not found.');
+    if (body.household == null) throw new HttpError(400, 'This page is from an older version. Please reload it.');
+    if (!isHouseholdId(body.household)) throw new HttpError(400, "That link isn't a household's. Open the page without the part after #.");
+
+    const visit = visits.get(body.household);
+    const { planner } = visit;
+    const storyMonth = () => {
+      const story = STORY.find((x) => x.number === Number(body.session));
+      if (!story) throw new HttpError(404, 'No such session.');
+      return story;
+    };
+    /** Opens the month, which closes the ones before it. */
+    const open = async () => {
+      await loadDocuments().catch(() => null); // the plan still works without them; it just can't use what they say
+      return visit.open(storyMonth());
+    };
+    /** A month that already has a plan: asking about it changes nothing. */
+    const planned = () => {
+      const month = visit.month(storyMonth().number);
+      if (!month?.plan) throw new HttpError(400, 'No plan yet in this session.');
+      return { session: month.session, plan: month.plan };
+    };
+
+    return visit.run(async () => {
+      switch (path) {
+        case '/api/household':
+          return { id: visit.id, sessions: visit.overview() };
+        case '/api/recall': {
+          meter.check('memories');
+          const { session } = await open();
+          return planner.recall(session, String(body.query ?? '').slice(0, 500));
+        }
+        case '/api/tell': {
+          meter.check('memories', 'turns');
+          const said = String(body.said ?? '').slice(0, 2000);
+          const month = await open();
+          if (month.closed) throw new HttpError(409, 'That month is closed. Go to the next one.');
+          // Scripted turns carry their facts; free text goes to the model.
+          const scripted = storyMonth().turns.find((t) => t.said === said);
+          if (!scripted && !llm) throw new HttpError(400, 'This copy has no model connected, so only the suggested lines work.');
+          const result = await planner.tell(month.session, said, scripted?.facts);
+          month.plan = result.plan;
+          return result;
+        }
+        case '/api/explain': {
+          return planner.explain(planned().plan, String(body.line ?? ''));
+        }
+        case '/api/what-if': {
+          const facts = (Array.isArray(body.facts) ? body.facts : []).map(checkFact);
+          if (!facts.length || facts.some((f) => f === null)) throw new HttpError(400, 'Each what-if fact must be valid.');
+          return planner.whatIf(planned().session.month, facts as NonNullable<(typeof facts)[number]>[]);
+        }
+        case '/api/documents':
+          return { documents: await loadDocuments() };
+        case '/api/quality':
+          // Meko's self-learning report: how well recent searches in this datapack were answered.
+          return { quality: await store.quality({}) };
+        default:
+          // /api/memory: this household's facts and notes, with the agent that wrote each, and its closed months.
+          return { working: await planner.workingMemory(), history: await planner.history() };
+      }
+    });
+  }
+  return { api, meter };
+}
+
+const ROUTES = new Set(['/api/household', '/api/recall', '/api/tell', '/api/explain', '/api/what-if', '/api/documents', '/api/quality', '/api/memory']);
 
 async function readBody(req: IncomingMessage): Promise<Record<string, unknown>> {
   let size = 0;
@@ -141,13 +148,28 @@ function send(res: ServerResponse, status: number, body: unknown) {
   res.end(JSON.stringify(body));
 }
 
-export function makeServer() {
+/** Who is calling, for the daily limit. Render's proxy (Cloudflare) sets the first header itself; the others can be faked, which is why the site has a limit too. */
+function visitorOf(req: IncomingMessage): string {
+  const first = (h: string | string[] | undefined) => String(h ?? '').split(',')[0]!.trim();
+  return first(req.headers['cf-connecting-ip']) || first(req.headers['x-forwarded-for']) || req.socket.remoteAddress || 'unknown';
+}
+
+export function makeServer(options: Partial<AppOptions> = {}) {
+  const fromEnv = options.store ? null : storeFromEnv(process.env);
+  const { api, meter } = makeApi({
+    store: options.store ?? fromEnv!.store,
+    label: options.label ?? fromEnv?.label ?? '',
+    llm: options.llm !== undefined ? options.llm : llmFromEnv(process.env),
+    limits: options.limits ?? DAILY,
+  });
   return createServer(async (req, res) => {
     const path = new URL(req.url ?? '/', 'http://x').pathname;
     try {
       if (path.startsWith('/api/')) {
-        if (req.method !== 'POST' && !['/api/info', '/api/memory', '/api/documents', '/api/quality'].includes(path)) throw new HttpError(405, 'Use POST.');
-        return send(res, 200, await api(path, req.method === 'POST' ? await readBody(req) : {}));
+        // Only /api/info may be read with a plain GET: the rest can write to Meko.
+        if (req.method !== 'POST' && path !== '/api/info') throw new HttpError(405, 'Use POST.');
+        const body = req.method === 'POST' ? await readBody(req) : {};
+        return send(res, 200, await meter.as(visitorOf(req), () => api(path, body)));
       }
       const file = normalize(join(PUBLIC, path === '/' ? 'index.html' : path));
       if (!file.startsWith(PUBLIC)) throw new HttpError(404, 'Not found.');
@@ -156,14 +178,15 @@ export function makeServer() {
       res.writeHead(200, { 'content-type': TYPES[extname(file)] ?? 'application/octet-stream' });
       res.end(data);
     } catch (e) {
-      const status = e instanceof HttpError ? e.status : 500;
+      const status = e instanceof HttpError ? e.status : e instanceof OutOfOrder ? 409 : e instanceof LimitReached ? 429 : 500;
       if (status === 500) console.error(e);
-      send(res, status, { error: e instanceof HttpError ? e.message : 'Something went wrong.' });
+      send(res, status, { error: status === 500 ? 'Something went wrong. Please try again.' : (e as Error).message });
     }
   });
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const port = Number(process.env.PORT || 8110);
-  makeServer().listen(port, () => console.log(`Payday Planner on http://localhost:${port} (${state.label})`));
+  const { store, label } = storeFromEnv(process.env);
+  makeServer({ store, label }).listen(port, () => console.log(`Payday Planner on http://localhost:${port} (${label})`));
 }

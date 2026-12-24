@@ -196,6 +196,6 @@ export function describe(fact: FactValue): string {
     case 'event':
       return `Life event in ${fact.value.month}: ${fact.value.what}`;
     case 'ended':
-      return `No longer applies: ${fact.value.key}`;
+      return `No longer applies: ${fact.value.key.replace(/^\w+:/, '').replace(/-/g, ' ')}`;
   }
 }

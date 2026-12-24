@@ -52,10 +52,10 @@ export interface ContextStore {
   readonly kind: 'meko' | 'memory';
   addMemory(m: { text: string; agentId: string; conversationId?: string; metadata?: Record<string, unknown> }): Promise<string>;
   searchMemory(q: { query: string; agentId: string; conversationId?: string; limit?: number }): Promise<Memory[]>;
-  /** Working memory (not promoted), oldest first. */
-  allMemories(q: { agentId: string; conversationId?: string }): Promise<Memory[]>;
+  /** Working memory (not promoted), oldest first. `since` (epoch ms) lets the store skip older ones. */
+  allMemories(q: { agentId: string; conversationId?: string; since?: number }): Promise<Memory[]>;
   /** Memories promoted to the datapack's knowledge, oldest first. */
-  promotedMemories(q: { conversationId?: string }): Promise<Memory[]>;
+  promotedMemories(q: { conversationId?: string; since?: number }): Promise<Memory[]>;
   promote(p: { memoryIds: string[]; agentId: string; conversationId?: string }): Promise<void>;
   contextSearch(q: { query: string; agentId: string; conversationId?: string; limit?: number }): Promise<ContextHits>;
   createConversation(c: { agentId: string; sessionId: string; title: string }): Promise<string>;
@@ -70,7 +70,7 @@ export interface ContextStore {
   searchKnowledge(q: { query: string; agentId: string; conversationId?: string; limit?: number }): Promise<Passage[]>;
   /** Meko's self-learning report on the datapack: how well recent searches were answered and what to add. Null when not available. */
   quality(q: { conversationId?: string }): Promise<Quality | null>;
-  /** Empties the planner's own datapack's working memory (demo data only). */
+  /** Empties a measurement datapack's working memory. Never the live site's: visitors' households are in it. */
   clear(): Promise<void>;
 }
 
@@ -103,6 +103,8 @@ export class MekoError extends Error {
 type Obj = Record<string, unknown>;
 type P<K extends keyof ContextStore> = ContextStore[K] extends (a: infer A) => unknown ? A : never;
 
+export const DEMO_DATAPACK = 'payday-planner-demo';
+
 export class MekoStore implements ContextStore {
   readonly kind = 'meko' as const;
   private session: string | null = null;
@@ -116,7 +118,7 @@ export class MekoStore implements ContextStore {
   constructor(
     private readonly url: string,
     private readonly apiKey: string,
-    private readonly datapackIdOrName: string = 'payday-planner-demo',
+    private readonly datapackIdOrName: string = DEMO_DATAPACK,
     private readonly fetchImpl: typeof fetch = fetch,
   ) {}
 
@@ -255,21 +257,25 @@ export class MekoStore implements ContextStore {
     return ((out.results as Obj[] | undefined) ?? []).map(toMemory);
   }
 
-  async allMemories(q: { agentId: string; conversationId?: string }): Promise<Memory[]> {
-    return this.pages(q.conversationId, false);
+  async allMemories(q: { agentId: string; conversationId?: string; since?: number }): Promise<Memory[]> {
+    return this.pages(q.conversationId, false, q.since);
   }
 
-  async promotedMemories(q: { conversationId?: string }): Promise<Memory[]> {
-    return (await this.pages(q.conversationId, true)).map((m) => ({ ...m, shared: true }));
+  async promotedMemories(q: { conversationId?: string; since?: number }): Promise<Memory[]> {
+    return (await this.pages(q.conversationId, true, q.since)).map((m) => ({ ...m, shared: true }));
   }
 
-  private async pages(conversationId: string | undefined, promoted: boolean): Promise<Memory[]> {
+  private async pages(conversationId: string | undefined, promoted: boolean, since?: number): Promise<Memory[]> {
     const all: Memory[] = [];
-    for (let page = 1; page <= 50; page++) {
+    for (let page = 1; page <= 200; page++) {
       const out = await this.tool('memory_get_all', { conversation_id: conversationId, promoted, page, page_size: 100 });
       const list = ((promoted ? out.promoted_memories : out.memories) as Obj[] | undefined) ?? [];
       all.push(...list.map(toMemory));
       if (page >= Number(out.total_pages ?? 1) || list.length === 0) break;
+      // Meko lists the newest first. Once a page ends before `since`, the rest is older still.
+      const times = list.map((x) => Date.parse(String(x.created_at)));
+      const newestFirst = times.every((t, i) => Number.isFinite(t) && (i === 0 || t <= times[i - 1]!));
+      if (since !== undefined && newestFirst && times.at(-1)! < since) break;
     }
     return all.sort((a, b) => String(a.metadata?.created ?? '').localeCompare(String(b.metadata?.created ?? '')));
   }
@@ -384,11 +390,17 @@ export class MekoStore implements ContextStore {
   }
 
 
-  /** Only ever clears the planner's own named demo datapack, never one passed in by id. */
+  /** Only ever clears a named measurement datapack: never the live site's, never one passed in by id. */
   async clear(): Promise<void> {
-    if (!this.datapackIdOrName.startsWith('payday-planner')) throw new MekoError('Refusing to clear a datapack the planner did not create.');
-    // memory_delete_all only deletes one agent's memories at a time.
-    for (const agent_id of ['coordinator', 'bills-agent', 'debt-agent', 'savings-agent']) await this.tool('memory_delete_all', { agent_id });
+    if (!this.datapackIdOrName.startsWith('payday-planner-metrics')) throw new MekoError('Refusing to clear a datapack that is not kept for measurements.');
+    // memory_delete_all deletes one agent's memories, and a large delete can take several calls.
+    for (const agent_id of ['coordinator', 'bills-agent', 'debt-agent', 'savings-agent']) {
+      for (let call = 1; ; call++) {
+        const out = await this.tool('memory_delete_all', { agent_id });
+        if (out.complete !== false) break;
+        if (call >= 50) throw new MekoError(`Meko still holds memories written by ${agent_id} after ${call} delete calls.`);
+      }
+    }
   }
 
   async trackTokens(t: { conversationId: string; name: string; model: string; inputTokens: number; outputTokens: number }): Promise<void> {
