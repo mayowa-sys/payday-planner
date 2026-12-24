@@ -173,6 +173,7 @@ function replyCard(r) {
     const info = /counts .* of .*: it varies|income varies/.test(n);
     html += `<div class="callout ${info ? 'info' : ''}">${esc(n)}</div>`;
   }
+  for (const n of r.remarks ?? []) html += `<div class="callout info">${esc(n)}</div>`;
   return html;
 }
 

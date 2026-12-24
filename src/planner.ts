@@ -58,6 +58,8 @@ export interface TurnResult {
   stored: Stored[];
   plan: Plan;
   reply: string;
+  /** Requests that moved no money this month, said plainly. */
+  remarks: string[];
   artifact: string;
 }
 
@@ -205,7 +207,35 @@ export class Planner {
     const facts = quoted.map((q) => q.fact);
     const stored = await this.rememberQuoted(session, quoted);
     const { plan, artifact } = await this.planMonth(session, said);
-    return { recalled, facts, rejected, stored, plan, reply: summarise(plan, stored), artifact };
+    const remarks = await this.remarks(session.month, stored);
+    return { recalled, facts, rejected, stored, plan, reply: [summarise(plan, stored), ...remarks].join('\n'), remarks, artifact };
+  }
+
+  /**
+   * "Put rent first" or "we dropped the gym" can leave the plan exactly as it was.
+   * Compares the plan with and without the request, and says so when nothing moved.
+   */
+  private async remarks(month: string, stored: Stored[]): Promise<string[]> {
+    const requests = stored.filter((s) => s.fact.kind === 'ended' || (s.fact.kind === 'preferences' && s.fact.value.putFirst?.length));
+    if (!requests.length) return [];
+    const memories = await this.memories();
+    const planFrom = (list: Memory[]) => makePlan(buildProfile(this.household, list), month);
+    const now = planFrom(memories);
+    return requests.flatMap(({ fact, memoryId }) => {
+      const without = planFrom(memories.filter((m) => m.id !== memoryId));
+      if (compare(without, now).length) return [];
+      if (fact.kind === 'ended') return [`Dropping ${this.nameOf(memories, fact.value.key)} frees nothing this month: the plan had no money for it.`];
+      const names = fact.kind === 'preferences' ? (fact.value.putFirst ?? []) : [];
+      const leader = without.lines.find((l) => l.area === 'savings')?.name.toLowerCase();
+      const led = names.length === 1 && leader !== undefined && leader.startsWith(names[0]!.toLowerCase());
+      return [led ? `${names[0]} already came first among your goals, so this moves no money this month.` : `Putting ${names.join(' and ')} first moves no money this month.`];
+    });
+  }
+
+  /** The name the family used for a fact, from its key ("bill:fithub-gym" → "FitHub gym"). */
+  private nameOf(memories: Memory[], key: string): string {
+    const value = memories.filter((m) => m.metadata?.key === key).map((m) => (m.metadata?.fact as { value?: Record<string, unknown> } | undefined)?.value).at(-1);
+    return String(value?.name ?? value?.lender ?? value?.who ?? key.split(':').pop()!.replace(/-/g, ' '));
   }
 
   private async extract(session: Session, said: string): Promise<{ facts: FactValue[]; rejected: number }> {
@@ -334,12 +364,12 @@ export class Planner {
       if (paid > 0) facts.push({ kind: 'goal', value: { name: g.name, target: g.target, saved: g.saved + paid, by: g.by, priority: g.priority } });
     }
     for (const d of profile.debts) {
-      const paid = plan.lines.filter((l) => l.area === 'debt' && l.name.startsWith(d.lender)).reduce((s, l) => s + l.amount, 0);
-      if (paid > 0) {
-        const interest = Math.round((d.balance * d.monthlyRatePct) / 100);
-        const balance = Math.max(0, d.balance + interest - paid);
-        facts.push({ kind: 'debt', value: { ...stripSource(d), balance } });
-      }
+      const names = [`${d.lender} minimum`, `${d.lender} extra repayment`];
+      const paid = plan.lines.filter((l) => l.area === 'debt' && names.includes(l.name)).reduce((s, l) => s + l.amount, 0);
+      const interest = Math.round((d.balance * d.monthlyRatePct) / 100);
+      // Interest is charged whether or not anything was paid.
+      const balance = Math.max(0, d.balance + interest - paid);
+      if (balance !== d.balance) facts.push({ kind: 'debt', value: { ...stripSource(d), balance } });
     }
     const stored = await this.remember(session, facts, `${plan.month} closed: payments made as planned`);
     // The month itself becomes history: a summary promoted into the datapack's knowledge.

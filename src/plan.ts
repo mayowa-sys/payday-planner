@@ -5,7 +5,7 @@
 // income. Models never produce a number in the plan: they extract facts and
 // explain the plan, and every line names the memories it rests on.
 
-import { type Naira, naira, type Profile } from './profile.js';
+import { type Naira, naira, ordinal, type Profile } from './profile.js';
 
 export type Area = 'bills' | 'debt' | 'savings' | 'buffer';
 export type AgentId = 'bills-agent' | 'debt-agent' | 'savings-agent' | 'coordinator';
@@ -75,7 +75,7 @@ export function billsAgent(profile: Profile, month: string): PlanLine[] {
       date: dateIn(month, b.day),
       why:
         (b.essential ? `${b.name} is essential` : `${b.name} is optional and goes after savings`) +
-        (b.day < firstPay ? `; it's due on the ${b.day}th, before the first payday, so set it aside from last month's pay` : ''),
+        (b.day < firstPay ? `; it's due on the ${ordinal(b.day)}, before the first payday, so set it aside from last month's pay` : ''),
       sources: [b.source],
       priority: b.essential ? PRIORITY.essentialBill : PRIORITY.optionalBill,
     }));
@@ -141,7 +141,7 @@ export function makePlan(profile: Profile, month: string): Plan {
       counted,
       day: i.day,
       source: i.source,
-      note: i.kind === 'variable' ? `only ${Math.round(VARIABLE_INCOME_SHARE * 100)}% counted: it varies` : undefined,
+      note: i.kind === 'variable' && i.amount > 0 ? `only ${Math.round(VARIABLE_INCOME_SHARE * 100)}% counted: it varies` : undefined,
     };
   });
   const cashIn = income.reduce((s, i) => s + i.counted, 0);
@@ -195,11 +195,13 @@ export function makePlan(profile: Profile, month: string): Plan {
       notes.push(`${l.name} gets ${naira(l.amount)} of the ${naira(l.wanted)} it needs; it falls behind unless something changes.`);
     }
   }
+  const buffer = proposals.find((l) => l.area === 'buffer');
+  if (buffer && buffer.amount < buffer.wanted) notes.push(`The cash buffer gets ${naira(buffer.amount)} of the ${naira(buffer.wanted)} you asked to keep until payday.`);
   const gap = proposals.filter((l) => l.priority === PRIORITY.mustGoal).reduce((sum, l) => sum + (l.wanted - l.amount), 0);
   if (gap > 0) notes.push(...levers(proposals, income, gap));
   for (const i of income) if (i.note) notes.push(`${i.who}'s income varies, so the plan counts ${naira(i.counted)} of ${naira(i.amount)}.`);
 
-  return { month, cashIn, income, lines: proposals.filter((l) => l.amount > 0 || l.priority <= PRIORITY.mustGoal), shortfall, leftover: Math.max(0, remaining), notes };
+  return { month, cashIn, income, lines: proposals.filter((l) => l.amount > 0 || l.area === 'buffer' || l.priority <= PRIORITY.mustGoal), shortfall, leftover: Math.max(0, remaining), notes };
 }
 
 /** Ways to close a must-have gap, largest first, each with its amount. */
