@@ -14,17 +14,17 @@ An entry for YugabyteDB's **ContextCon** hackathon, theme 05 (Financial Planning
 | Explain with traces | Every plan line lists the memory IDs behind it. Each turn is logged with `conversation_add_message` (plan + reasoning), and the month's plan is stored with `artifact_put`. Click **why?** on any line. |
 | What-if planner | Re-plans with a hypothetical fact without remembering it ("What if Tunde gets no design work?"). |
 | The family's own papers | The tenancy agreement, both loan agreements and the school fees schedule (synthetic, in `knowledge/`) are uploaded to the datapack's knowledge base (`knowledgebase_upload_document`, then `knowledgebase_document_status` until indexed). Each is filed by the specialist that owns it, and Meko skips files it already has. **why?** quotes what they say about deadlines and penalties (`knowledgebase_search`), e.g. rent's ₦90,000 late charge after 15 March. |
-| Context that improves | The memory panel shows Meko's self-learning report (`selflearning_status`): how many recent searches found a strong match, and which questions found little, so the next document or memory to add is clear. |
-| Memory carries over 3+ sessions | Closing a month writes what was actually paid into savings and loans back to memory, so the next session starts from the new balances. The month's summary is promoted (`memory_promote`) into the datapack's knowledge as household history. |
+| Finding gaps | The memory panel can open Meko's self-learning report (`selflearning_status`), which lists the questions recent searches answered poorly. We haven't shown the score improving: a question about how it is worked out is open as [yugabyte/meko#588](https://github.com/yugabyte/meko/issues/588). |
+| Memory carries over 3+ sessions | Closing a month writes the new savings and loan balances back to memory, so the next session starts from them. It assumes the family paid what the plan said; nobody confirms each payment. The month's summary is promoted (`memory_promote`) into the datapack's knowledge as household history. |
 
 ### Every part of Meko it uses
 
 | Meko part | Tools | Used for |
 |---|---|---|
 | Conversations | `conversation_create`, `conversation_add_message` | One conversation per monthly session; every turn logged with the plan and the reasoning behind each line (the decision trace). |
-| Memory, private → shared | `memory_add`, `memory_search`, `memory_get_all`, `memory_promote` | Facts written by the owning specialist; closed months promoted into shared knowledge as history. |
+| Memory, private → shared | `memory_add`, `memory_get_all`, `memory_promote` | Facts written by the owning specialist; closed months promoted into shared knowledge as history. |
 | Knowledge base | `knowledgebase_upload_document`, `knowledgebase_document_status`, `knowledgebase_search` | The household's documents, quoted in explanations. |
-| One retrieval call | `context_search` | Recall at the start of each session across conversations, memory and knowledge. |
+| Search | `context_search` | Finds what the family's first question is about at the start of each session. A bill, goal or loan the question names outright is put first by matching its name in code, because a one-word name can rank low in search. |
 | Artifacts | `artifact_put` | Each month's plan as versioned JSON. |
 | Token tracking | `track_token_usage` | Every model call (fact extraction) recorded under its conversation. |
 | Self-learning | `selflearning_status` | Context quality and what to add next, shown in the app. |
@@ -32,7 +32,7 @@ An entry for YugabyteDB's **ContextCon** hackathon, theme 05 (Financial Planning
 
 ## Measured
 
-On real Meko, across the three sessions: **86–91% less context** sent from session 2 on than carrying every turn, memory and document; **6 of 6** recall questions and **3 of 3** document questions found the right fact or passage. Method and all numbers: [docs/metrics.md](docs/metrics.md). Run it with `npm run metrics`.
+No numbers are claimed here yet. The ones measured on 18 December were for an earlier version of the story, so they were removed. [docs/metrics.md](docs/metrics.md) says what `npm run metrics` measures and how to run it.
 
 ## Numbers come from code, not the model
 
