@@ -18,6 +18,8 @@ import { confer, scratchBoard } from '../src/team.js';
 import { Planner, type Session } from '../src/planner.js';
 import type { FactValue, Profile } from '../src/profile.js';
 import { STORY } from '../src/story.js';
+// @ts-expect-error plain browser script, with no types
+import { byPayday, ledger } from '../public/view.js';
 
 const paper = (filename: string) => ({ filename, content: readFileSync(new URL(`../knowledge/${filename}`, import.meta.url), 'utf8') });
 const PAPERS = ['tenancy-agreement.md', 'fairmoney-loan-terms.md', 'carbon-loan-terms.md', 'school-fees-schedule.md'].map(paper);
@@ -177,6 +179,13 @@ describe('for any household', () => {
         // Opening + income - everything paid is what is kept, and the next month starts from it.
         const kept = plan.lines.filter((l) => l.kind === 'hold' || l.kind === 'buffer').reduce((s, l) => s + l.amount, 0) + plan.leftover;
         expect(end, label).toBe(kept);
+        // The page works the days out again for its chart and its paydays: same lowest day, same end, nothing left out.
+        const days = ledger(plan) as { day: number; balance: number }[];
+        const lowest = days.reduce((a, b) => (b.balance < a.balance ? b : a));
+        expect([lowest.balance, lowest.day, days.at(-1)!.balance], label).toEqual([low.amount, low.day, end]);
+        const paydays = byPayday(plan) as { amount: number; lines: unknown[]; left: number }[];
+        expect([paydays.reduce((s, g) => s + g.amount, 0), paydays.at(-1)?.left ?? 0], label).toEqual([plan.cashIn, end]);
+        expect(paydays.flatMap((g) => g.lines).length, label).toBe(plan.lines.filter((l) => l.kind !== 'hold' && l.kind !== 'buffer').length);
         // Money the family is asked to have in the account is money the plan counts, and the other way round.
         const asked = plan.notes.map((x) => /^(₦[\d,]+) is due by .* assumes exactly (₦[\d,]+) was there/.exec(x)).find(Boolean);
         const needed = profile.cash ? 0 : dueBeforePay(profile, month);

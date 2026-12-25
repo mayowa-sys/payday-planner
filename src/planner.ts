@@ -142,8 +142,16 @@ export function mentions(query: string, memory: Memory): boolean {
   return words.length > 0 && words.every((w) => new RegExp(`\\b${w}`, 'i').test(query));
 }
 
+/** What an agent is doing right now, for a page that is waiting. */
+export interface Step {
+  who: AgentId;
+  text: string;
+}
+
 export class Planner {
   private seq = 0;
+  /** Told about each step of a turn as it begins. */
+  onStep: (step: Step) => void = () => {};
 
   constructor(
     private readonly store: ContextStore,
@@ -185,6 +193,7 @@ export class Planner {
 
   /** What the team already knows that bears on this message: memory carrying over between sessions. */
   async recall(session: Session, query: string): Promise<Recalled> {
+    this.onStep({ who: 'coordinator', text: 'Searching the memory for what the family asked about.' });
     const [working, hits] = await Promise.all([
       this.workingMemory(),
       // Memory is still there when search isn't (used up, or Meko is busy), so carry on without it.
@@ -246,11 +255,13 @@ export class Planner {
     if (given) {
       quoted = given.map((g) => ('fact' in g ? g : { fact: g, said }));
     } else {
+      this.onStep({ who: 'coordinator', text: 'Turning those words into facts, and checking each one.' });
       const out = await this.extract(session, said);
       rejected = out.rejected;
       quoted = out.facts.map((fact) => ({ fact, said }));
     }
     const facts = quoted.map((q) => q.fact);
+    if (quoted.length) this.onStep({ who: 'coordinator', text: `Saving ${quoted.length} ${quoted.length === 1 ? 'fact' : 'facts'}, each with the agent that owns it.` });
     const stored = await this.rememberQuoted(session, quoted);
     const { plan, artifact } = await this.planMonth(session, said, stored.map((s) => s.memoryId));
     const remarks = await this.remarks(session.month, stored);
@@ -377,6 +388,7 @@ export class Planner {
       write: async (note) => {
         const same = known.find((n) => n.data.topic === note.data.topic && JSON.stringify([n.text, n.data, n.because]) === JSON.stringify([note.text, note.data, note.because]));
         if (same) return; // already on the board from an earlier turn
+        this.onStep({ who: note.agent, text: note.text });
         written.push(await this.store.addMemory({
           text: note.text,
           agentId: note.agent,
@@ -393,6 +405,7 @@ export class Planner {
     const profile = buildProfile(this.household, during(working, session.month));
     const board = this.board(session, notesFor(working, session.month));
     const { plan, notes } = await confer(profile, session.month, this.papers, board);
+    this.onStep({ who: 'coordinator', text: 'Funding the month day by day, and writing down why.' });
     const artifact = await this.store.putArtifact({
       filename: `plan-${session.month}.json`,
       content: JSON.stringify(plan, null, 2),

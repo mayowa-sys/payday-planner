@@ -6,20 +6,23 @@ An entry for YugabyteDB's **ContextCon** hackathon, theme 05 (Financial Planning
 
 **Live: [payday-planner.onrender.com](https://payday-planner.onrender.com).** No account needed.
 
-![December's plan, with the trail behind one decision: the school's paper, the bills agent's note, the debt agent's note, then the coordinator's logged reasoning](docs/screenshot.png)
+![December's plan: the headline, the account day by day, and what to do now](docs/screenshot.png)
 
-*A local copy running on the in-memory stand-in, as its header says. The live site uses Meko.*
+*A local copy running without Meko, as its header says. The live site uses Meko.*
 
 ## Try it in a minute
 
 The host is free and sleeps when idle, so the first load can take up to a minute. After that:
 
-1. **December.** Open the first tab and send the suggested line. The planner stores 13 facts and plans the month. January's school fee falls due before January's pay, and paying it whole would break the family's rule of keeping ₦25,000. So the plan holds ₦222,500 back and says to ask the school for two halves.
-2. **Click why?** on *FairMoney extra repayment*, which gets ₦0. You see the trail: the school's paper, the bills agent's note, the debt agent reading it and stopping the payment, and the coordinator's reasoning read back from the log.
-3. **January.** Open the second tab. Before you say anything, it recalls the note December left, then the rent and both loans. Send the suggested line: the school agreed, and the bills are covered.
-4. **February.** Open the third tab and send the line. A new job completes the rent and starts the baby fund. The new pay lands two days late for the food shopping, so the plan moves the shopping and says so. **why?** on *Rent* quotes what the family first said in December.
-5. **What if** Tunde gets no design work? The answer isn't remembered.
-6. **Reload the page.** Your household comes back. The server keeps nothing that Meko doesn't have, so this works even after it restarts.
+1. **December.** Press **Plan their December**. While you wait, you see what each agent is doing. The planner stores 13 facts and plans the month, pay by pay. January's school fee falls due before January's pay, and paying it whole would break the family's rule of keeping ₦25,000. So the plan holds ₦222,500 back and says to ask the school for two halves.
+2. **Click Why?** on *FairMoney extra repayment*, under Ada's pay, which gets ₦0. You see the trail: the school's paper, the bills agent's note, the debt agent reading it and stopping the payment, and the coordinator's reasoning read back from the log.
+3. **January.** Before you say anything, it already knows the rent, both loans and the notes December left. Press **Tell the planner**: the school agreed, and the bills are covered.
+4. **February.** A new job completes the rent and starts the baby fund. The new pay lands two days late for the food shopping, so the plan moves the shopping and says so. **Why?** on *Rent* quotes what the family first said in December.
+5. **What if** Tunde gets no design work? The answer, at the end of February's plan, isn't remembered.
+6. **What it remembers** lists every fact, who saved it and what it replaced.
+7. **Reload the page.** Your household comes back. The server keeps nothing that Meko doesn't have, so this works even after it restarts.
+
+![Why the extra loan payment gets nothing: the school's paper, two agents' notes, then the coordinator's decision](docs/why.png)
 
 ## How it works
 
@@ -47,10 +50,10 @@ Cylinders are parts of one Meko datapack, and each note is a memory there too: o
 | Remember the person | Facts are stored as Meko memories with structured metadata. Each session starts with `context_search`, and the planner answers from memory before anything new is said. |
 | Specialists sharing one context | Bills, debt and savings agents each write the facts they own to one Meko datapack (`memory_add` with their own `agent_id`). They then plan each month through notes in that same memory, and each one reads the notes before it writes its own. In December the bills agent finds the school's instalment rule and asks for ₦222,500 to be held for January; the debt agent reads that and stops an extra loan payment; the savings agent reads it and lowers the rent top-up. A test hides the bills agent's note, and the plan changes. |
 | Adapt to a life event | Session 3: a new job (more pay, a later payday) and a baby on the way. The new pay completes the rent, but it lands two days after the food shopping, so the plan moves the shopping and says why. Newer memories replace older ones by key, and the old ones stay in Meko as history. |
-| Explain with traces | Every plan line lists the memory IDs behind it, and **why?** shows the trail: the paper, each specialist's note, then the coordinator's reasoning. That reasoning is logged with `conversation_add_message` and read back with `conversation_get`, so the panel shows what Meko holds; if Meko doesn't show the entry yet, it says so. When a balance has been updated since, it also quotes what the family first said. The month's plan is stored with `artifact_put`. |
+| Explain with traces | Every plan line lists the memory IDs behind it, and **Why?** shows the trail: the paper, each specialist's note, then the coordinator's reasoning. That reasoning is logged with `conversation_add_message` and read back with `conversation_get`, so the panel shows what Meko holds; if Meko doesn't show the entry yet, it says so. When a balance has been updated since, it also quotes what the family first said. The month's plan is stored with `artifact_put`. |
 | What-if planner | Re-plans with a hypothetical fact without remembering it ("What if Tunde gets no design work?"). |
-| The family's own papers | The tenancy agreement, both loan agreements and the school fees schedule (synthetic, in `knowledge/`) are uploaded to the datapack's knowledge base (`knowledgebase_upload_document`, then `knowledgebase_document_status` until indexed). Each is filed by the specialist that owns it, and Meko skips files it already has. They change the plan: paying January's school fee whole would leave ₦7,500, under the family's ₦25,000 rule, so December plans on the two halves the school's paper allows. **why?** also quotes what they say about deadlines and penalties (`knowledgebase_search`), e.g. rent's ₦90,000 late charge after 15 March. |
-| Finding gaps | The memory panel can open Meko's self-learning report (`selflearning_status`), which lists the questions recent searches answered poorly. We haven't shown the score improving: a question about how it is worked out is open as [yugabyte/meko#588](https://github.com/yugabyte/meko/issues/588). |
+| The family's own papers | The tenancy agreement, both loan agreements and the school fees schedule (synthetic, in `knowledge/`) are uploaded to the datapack's knowledge base (`knowledgebase_upload_document`, then `knowledgebase_document_status` until indexed). Each is filed by the specialist that owns it, and Meko skips files it already has. They change the plan: paying January's school fee whole would leave ₦7,500, under the family's ₦25,000 rule, so December plans on the two halves the school's paper allows. **Why?** also quotes what they say about deadlines and penalties (`knowledgebase_search`), e.g. rent's ₦90,000 late charge after 15 March. |
+| Finding gaps | **What it remembers** can open Meko's self-learning report (`selflearning_status`), which lists the questions recent searches answered poorly. We haven't shown the score improving: a question about how it is worked out is open as [yugabyte/meko#588](https://github.com/yugabyte/meko/issues/588). |
 | One household per visitor | Each visitor gets an id nobody can guess, kept in the page's address (`#h=…`). Every memory carries it. The server holds nothing Meko doesn't, so when the free host stops it, the next visit rebuilds the months and their plans from memory. **Start over** makes a new household and deletes nothing. |
 | Memory carries over 3+ sessions | Closing a month writes the new savings and loan balances back to memory, so the next session starts from them. It assumes the family paid what the plan said; nobody confirms each payment. Closing is safe to repeat: if Meko fails halfway, trying again gives the same balances. The month's summary is promoted (`memory_promote`) into the datapack's knowledge as household history. |
 
@@ -58,7 +61,7 @@ Cylinders are parts of one Meko datapack, and each note is a memory there too: o
 
 | Meko part | Tools | Used for |
 |---|---|---|
-| Conversations | `conversation_create`, `conversation_add_message`, `conversation_get` | One conversation per monthly session; every turn logged with the plan, the reasoning behind each line and the notes it rests on (the decision trace). **why?** reads it back. |
+| Conversations | `conversation_create`, `conversation_add_message`, `conversation_get` | One conversation per monthly session; every turn logged with the plan, the reasoning behind each line and the notes it rests on (the decision trace). **Why?** reads it back. |
 | Memory, private → shared | `memory_add`, `memory_get_all`, `memory_promote` | Facts written by the owning specialist; closed months promoted into shared knowledge as history. |
 | Knowledge base | `knowledgebase_upload_document`, `knowledgebase_document_status`, `knowledgebase_search` | The household's documents, quoted in explanations. |
 | Search | `context_search` | Finds what the family's first question is about at the start of each session. A bill, goal or loan the question names outright is put first by matching its name in code, because a one-word name can rank low in search. |
@@ -126,6 +129,6 @@ From Meko's docs and other teams' notes, not yet checked on Cloud: turns are sav
 - `src/visit.ts`: one visitor's household. `src/household-id.ts`: its id. `src/limits.ts`: daily limits, because Meko's free allowance is one-time.
 - `src/story.ts`, `src/household.ts`: the three-session demo.
 - `knowledge/`: the household's documents (synthetic), uploaded to the knowledge base.
-- `src/server.ts`, `public/index.html`: the web app.
+- `src/server.ts`, `public/`: the web app. `public/view.js` works out the chart, the paydays and the headline, and the tests check it against the plan.
 
 MIT licensed.

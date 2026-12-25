@@ -4,7 +4,7 @@ import { HOUSEHOLD } from './household.js';
 import type { Llm } from './llm.js';
 import type { ContextStore } from './meko.js';
 import type { Plan } from './plan.js';
-import { Planner, type Session } from './planner.js';
+import { Planner, type Session, type Step } from './planner.js';
 import { STORY, type StorySession } from './story.js';
 
 export interface OpenMonth {
@@ -21,9 +21,12 @@ export class Visit {
   private readonly months = new Map<number, OpenMonth>();
   private restored: Promise<void> | null = null;
   private last: Promise<unknown> = Promise.resolve();
+  /** What the current turn has done so far; the last one is under way. */
+  steps: Step[] = [];
 
   constructor(readonly id: string, store: ContextStore, llm: Llm | null) {
     this.planner = new Planner(store, HOUSEHOLD, llm, undefined, id);
+    this.planner.onStep = (step) => this.steps.push(step);
   }
 
   /** Runs one job at a time for this household, after its months are back from memory. */
@@ -73,6 +76,7 @@ export class Visit {
     for (const s of earlier) {
       const month = this.months.get(s.number)!;
       if (month.closed) continue;
+      this.steps.push({ who: 'coordinator', text: `Closing ${s.title.split(':')[0]} and carrying its balances over.` });
       await this.planner.closeMonth(month.session, month.plan!);
       month.closed = true;
     }
@@ -86,6 +90,11 @@ export class Visit {
 export class Visits {
   private readonly visits = new Map<string, Visit>();
   constructor(private readonly store: ContextStore, private readonly llm: Llm | null, private readonly keep = 200) {}
+
+  /** A household already in use here, without loading it. */
+  peek(id: string): Visit | undefined {
+    return this.visits.get(id);
+  }
 
   get(id: string): Visit {
     const visit = this.visits.get(id) ?? new Visit(id, this.store, this.llm);

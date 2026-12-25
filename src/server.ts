@@ -42,16 +42,20 @@ function makeApi(options: AppOptions) {
 
   /** The households' papers, uploaded to Meko's knowledge base once per server. They are the same for everyone. */
   let documents: ReturnType<Planner['loadDocuments']> | null = null;
+  let documentsReady = false;
   function loadDocuments() {
     documents ??= (async () => {
       const files = (await readdir(KNOWLEDGE)).filter((f) => f.endsWith('.md')).sort();
       const docs = await Promise.all(files.map(async (filename) => ({ filename, content: await readFile(join(KNOWLEDGE, filename), 'utf8') })));
       return new Planner(store, HOUSEHOLD).loadDocuments(docs);
     })();
-    documents.catch((e) => {
-      console.error(e);
-      documents = null;
-    });
+    documents.then(
+      () => (documentsReady = true),
+      (e) => {
+        console.error(e);
+        documents = null;
+      },
+    );
     return documents;
   }
 
@@ -63,6 +67,9 @@ function makeApi(options: AppOptions) {
     if (body.household == null) throw new HttpError(400, 'This page is from an older version. Please reload it.');
     if (!isHouseholdId(body.household)) throw new HttpError(400, "That link isn't a household's. Open the page without the part after #.");
 
+    // Answered at once, while the turn it asks about is still running.
+    if (path === '/api/progress') return { steps: visits.peek(body.household)?.steps ?? [] };
+
     const visit = visits.get(body.household);
     const { planner } = visit;
     const storyMonth = () => {
@@ -72,6 +79,7 @@ function makeApi(options: AppOptions) {
     };
     /** Opens the month, which closes the ones before it. */
     const open = async () => {
+      if (!documentsReady) visit.steps.push({ who: 'coordinator', text: "Reading the family's papers: tenancy, loans and school fees." });
       await loadDocuments().catch(() => null); // the plan still works without them; it just can't use what they say
       return visit.open(storyMonth());
     };
@@ -82,6 +90,8 @@ function makeApi(options: AppOptions) {
       return { session: month.session, plan: month.plan };
     };
 
+    // Before this turn waits for the one ahead of it, so the page never shows the last turn's steps as this one's.
+    if (path === '/api/recall' || path === '/api/tell') visit.steps = [];
     return visit.run(async () => {
       switch (path) {
         case '/api/household':
@@ -126,7 +136,7 @@ function makeApi(options: AppOptions) {
   return { api, meter };
 }
 
-const ROUTES = new Set(['/api/household', '/api/recall', '/api/tell', '/api/explain', '/api/what-if', '/api/documents', '/api/quality', '/api/memory']);
+const ROUTES = new Set(['/api/household', '/api/recall', '/api/tell', '/api/explain', '/api/what-if', '/api/documents', '/api/quality', '/api/memory', '/api/progress']);
 
 async function readBody(req: IncomingMessage): Promise<Record<string, unknown>> {
   let size = 0;
@@ -176,7 +186,8 @@ export function makeServer(options: Partial<AppOptions> = {}) {
       if (!file.startsWith(PUBLIC)) throw new HttpError(404, 'Not found.');
       const data = await readFile(file).catch(() => null);
       if (!data) throw new HttpError(404, 'Not found.');
-      res.writeHead(200, { 'content-type': TYPES[extname(file)] ?? 'application/octet-stream' });
+      // Checked on every visit, so a new version never runs with an old file.
+      res.writeHead(200, { 'content-type': TYPES[extname(file)] ?? 'application/octet-stream', 'cache-control': 'no-cache' });
       res.end(data);
     } catch (e) {
       const status = e instanceof HttpError ? e.status : e instanceof OutOfOrder ? 409 : e instanceof LimitReached ? 429 : 500;
