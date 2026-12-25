@@ -194,7 +194,9 @@ export class Planner {
     // memory replaced (or that isn't indexed yet) is swapped for the current one.
     const keyOf = (m: Memory) => (typeof m.metadata?.key === 'string' ? m.metadata.key : m.id);
     const current = new Map<string, Memory>();
-    for (const m of working) current.set(keyOf(m), m);
+    // Notes are about one month's plan, so only last month's still matter.
+    const stale = (m: Memory) => m.metadata?.app === 'payday-planner-note' && nextMonth(String(m.metadata.month)) < session.month;
+    for (const m of working) if (!stale(m)) current.set(keyOf(m), m);
     const ended = new Set(working.flatMap((m) => (m.metadata?.fact as { kind?: string; value?: { key?: string } } | undefined)?.kind === 'ended' ? [String((m.metadata!.fact as { value: { key: string } }).value.key)] : []));
     const seen = new Set<string>();
     const memory: Memory[] = [];

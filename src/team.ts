@@ -80,7 +80,7 @@ function debtNote(profile: Profile, month: string, notes: Note[]): Draft {
   const hold = noteOf(notes, 'hold');
   const target = extraDebtTarget(profile);
   if (!target || target.balance <= target.minPayment) {
-    return { agent: 'debt-agent', text: 'No loan is costly enough to pay down early this month.', data: { topic: 'extra', lender: null, amount: 0, cut: 0 }, because: [] };
+    return { agent: 'debt-agent', text: `No loan is costly enough to pay down early in ${monthName(month)}.`, data: { topic: 'extra', lender: null, amount: 0, cut: 0 }, because: [] };
   }
   const { left, buffer } = budget(profile, month);
   const goals = goalShares(profile, month).filter((a) => a.kind !== 'wantGoal').reduce((s, a) => s + a.share, 0);
@@ -91,9 +91,9 @@ function debtNote(profile: Profile, month: string, notes: Note[]): Draft {
   const data: ExtraNote = { topic: 'extra', lender: target.lender, amount, cut };
   const cost = `${target.lender} charges ${target.monthlyRatePct}% a month`;
   const text = cut > 0
-    ? `${amount > 0 ? `Only ${naira(amount)}` : 'Nothing'} extra for ${target.lender} this month. ${naira(before)} was free for it, but the bills agent needs ${naira(held)} held for ${monthName(hold!.data.forMonth)}. Waiting costs about ${naira(interestOn({ balance: cut, monthlyRatePct: target.monthlyRatePct }))} in interest.`
+    ? `${amount > 0 ? `Only ${naira(amount)}` : 'Nothing'} extra for ${target.lender} in ${monthName(month)}. ${naira(before)} was free for it, but the bills agent needs ${naira(held)} held for ${monthName(hold!.data.forMonth)}. Waiting costs about ${naira(interestOn({ balance: cut, monthlyRatePct: target.monthlyRatePct }))} in interest.`
     : amount > 0 ? `Send ${naira(amount)} extra to ${target.lender}. ${cost}, so it is the first loan to pay down.`
-    : `Nothing is free for an extra ${target.lender} payment this month. ${cost}, so it is next in line when there is.`;
+    : `Nothing is free for an extra ${target.lender} payment in ${monthName(month)}. ${cost}, so it is next in line when there is.`;
   return { agent: 'debt-agent', text, data, because: [target.source, ...(cut > 0 ? [hold!.id] : [])] };
 }
 
@@ -121,10 +121,10 @@ function savingsNote(profile: Profile, month: string, notes: Note[]): Draft {
   const asks = share(held, extra?.data.amount ?? 0);
   const [unheld, unlent] = [share(0, extra?.data.amount ?? 0), share(held, 0)];
   const parts = asks.map((a, i) =>
-    a.amount >= a.share ? `${a.goal} gets the ${naira(a.share)} it needs this month.`
-    : a.amount < unheld[i]!.amount ? `${a.goal} gets ${naira(a.amount)} this month, not ${naira(unheld[i]!.amount)}: the bills agent's ${naira(held)} for ${monthName(hold!.data.forMonth)} comes first.`
-    : a.amount < unlent[i]!.amount ? `${a.goal} gets ${naira(a.amount)} this month, not ${naira(unlent[i]!.amount)}: the debt agent's extra ${naira(extra!.data.amount)} for ${extra!.data.lender} comes first.`
-    : `${a.goal} gets ${naira(a.amount)} of the ${naira(a.share)} it needs this month.`);
+    a.amount >= a.share ? `${a.goal} gets the ${naira(a.share)} it needs in ${monthName(month)}.`
+    : a.amount < unheld[i]!.amount ? `${a.goal} gets ${naira(a.amount)} in ${monthName(month)}, not ${naira(unheld[i]!.amount)}: the bills agent's ${naira(held)} for ${monthName(hold!.data.forMonth)} comes first.`
+    : a.amount < unlent[i]!.amount ? `${a.goal} gets ${naira(a.amount)} in ${monthName(month)}, not ${naira(unlent[i]!.amount)}: the debt agent's extra ${naira(extra!.data.amount)} for ${extra!.data.lender} comes first.`
+    : `${a.goal} gets ${naira(a.amount)} of the ${naira(a.share)} it needs in ${monthName(month)}.`);
   const read = [...(asks.some((a, i) => a.amount < unheld[i]!.amount) ? [hold!.id] : []), ...(asks.some((a, i) => a.amount < unlent[i]!.amount) ? [extra!.id] : [])];
   const data: GoalsNote = { topic: 'goals', asks: asks.map(({ goal, amount }) => ({ goal, amount })) };
   return { agent: 'savings-agent', text: parts.join(' ') || 'No goals to save for yet.', data, because: [...asks.map((a) => a.source), ...read] };

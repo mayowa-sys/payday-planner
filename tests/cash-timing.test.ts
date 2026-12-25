@@ -289,3 +289,13 @@ describe("the specialists use each other's notes", () => {
     expect(memory.map((m) => m.text).join('\n')).toMatch(/Rent[\s\S]*FairMoney|FairMoney[\s\S]*Rent/);
   });
 });
+
+describe('recalling notes', () => {
+  it("shows last month's notes, by the month they are about, and none from before", async () => {
+    const { planner, session } = await play(3);
+    const { memory } = await planner.recall(session, STORY[2]!.opener);
+    const notes = memory.filter((m) => m.metadata?.app === 'payday-planner-note').map((m) => m.text);
+    expect(notes[0]).toMatch(/^Hold ₦62,500 back from January/);
+    expect(notes.join(' ')).not.toMatch(/₦222,500|this month/);
+  });
+});
