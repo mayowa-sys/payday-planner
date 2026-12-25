@@ -4,6 +4,42 @@ An entry for YugabyteDB's **ContextCon** hackathon, theme 05 (Financial Planning
 
 > The household (the Okafors) is synthetic. This is a demonstration, not financial advice.
 
+**Live: [payday-planner.onrender.com](https://payday-planner.onrender.com).** No account needed.
+
+![December's plan, with the trail behind one decision: the school's paper, the bills agent's note, the debt agent's note, then the coordinator](docs/screenshot.png)
+
+*A local copy running on the in-memory stand-in, as its header says. The live site uses Meko.*
+
+## Try it in a minute
+
+The host is free and sleeps when idle, so the first load can take up to a minute. After that:
+
+1. **December.** Open the first tab and send the suggested line. The planner stores 13 facts and plans the month. School fees fall due in January before January's pay, so it holds ₦222,500 back and says to ask the school for two halves.
+2. **Click why?** on *FairMoney extra repayment*, which gets ₦0. You see the trail: the school's paper, the bills agent's note, the debt agent reading it and stopping the payment, the decision.
+3. **January.** Open the second tab. Before you say anything, it recalls the note December left, then the rent and both loans. Send the suggested line: the school agreed, and the bills are covered.
+4. **February.** Open the third tab and send the line. A new job completes the rent. The new pay lands two days late for the food shopping, so the plan moves the shopping and says so.
+5. **What if** Tunde gets no design work? The answer isn't remembered.
+6. **Reload the page.** Your household comes back. The server keeps nothing that Meko doesn't have, so this works even after it restarts.
+
+## How it works
+
+```mermaid
+flowchart TB
+  family([The family says what changed]) --> words["A model turns words into facts<br/>code checks each one"]
+  words --> facts[("Facts<br/>memories")]
+  facts --> bills["Bills agent<br/>how much to hold for next month?"]
+  papers[("Family papers<br/>knowledge base")] --> bills
+  bills -->|"note: hold ₦222,500 for January"| debt["Debt agent<br/>what is free for the costliest loan?"]
+  bills -->|same note| savings
+  debt -->|"note: nothing extra this month"| savings["Savings agent<br/>what can each goal get?"]
+  savings -->|"note: rent gets ₦10,000"| coordinator["Coordinator<br/>funds the month, day by day"]
+  coordinator --> plan([The plan, and why])
+  coordinator --> trace[("Reasoning and plan<br/>conversation, artifact")]
+  coordinator -->|month closes| history[("New balances and a summary<br/>memories, promoted")]
+```
+
+Cylinders are parts of one Meko datapack, and each note is a memory there too: one agent writes it, the next reads it back. Each specialist writes under its own `agent_id`. Code works out every figure, including the ones in the notes.
+
 ## What it shows
 
 | Brief asks for | Where |
