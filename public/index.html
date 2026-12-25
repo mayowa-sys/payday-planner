@@ -234,7 +234,8 @@ async function enter(id) {
   renderPlan(null); tabs();
   const last = h.sessions.at(-1);
   if (last) await openSession(info.story.find((s) => s.number === last.number));
-  else await mems();
+  // A new household has nothing in Meko yet, so opening the page doesn't call it.
+  else $('mems').innerHTML = '<p class="empty">Nothing yet.</p>';
 }
 
 function tabs() {

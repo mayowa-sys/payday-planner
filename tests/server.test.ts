@@ -1,9 +1,11 @@
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { MemoryStore } from '../src/meko.js';
 import { makeServer } from '../src/server.js';
 import { STORY } from '../src/story.js';
 
-const server = makeServer();
+// Always the in-memory store, even when a real Meko key is set in the environment.
+const server = makeServer({ store: new MemoryStore(), label: 'test', llm: null });
 let base = '';
 beforeAll(async () => {
   await new Promise<void>((r) => server.listen(0, r));
