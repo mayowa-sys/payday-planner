@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { HOUSEHOLD } from '../src/household.js';
 import { MemoryStore } from '../src/meko.js';
 import { makePlan } from '../src/plan.js';
-import { Planner } from '../src/planner.js';
+import { Planner, relevantSentences } from '../src/planner.js';
 import type { FactValue } from '../src/profile.js';
 import { STORY } from '../src/story.js';
 
@@ -40,6 +40,14 @@ describe('wording and numbers', () => {
     expect(plan.notes.join('\n')).toMatch(/buffer.*₦10,000 of the ₦25,000/i);
     const none = makePlan({ household: 'x', incomes: [], bills: [], debts: [], goals: [], events: [], preferences: { minBuffer: 25_000, putFirst: [], sources: [] } }, '2026-12');
     expect(none.lines.find((l) => l.area === 'buffer')).toMatchObject({ amount: 0 });
+  });
+});
+
+describe('why?', () => {
+  it('does not quote a paper that only shares a word like "household"', () => {
+    const tenancy = { source: 'Tenancy agreement', text: 'Synthetic demo document for the Okafor household. Late payment: a late charge of 5% applies.' };
+    expect(relevantSentences(tenancy, 'Food and household')).toEqual([]);
+    expect(relevantSentences({ ...tenancy, text: `Rent: ₦1,800,000 a year. ${tenancy.text}` }, 'Rent')).toHaveLength(1);
   });
 });
 

@@ -76,14 +76,16 @@ export class ScriptedLlm implements Llm {
 export const EXTRACT_SYSTEM = `You turn what a household says about its money into JSON facts for a planner. Today is {today}.
 Reply with ONLY a JSON array (no prose). Each item is one of:
 {"kind":"income","value":{"who":string,"amount":naira,"day":1-31,"kind":"fixed"|"variable"}}
-{"kind":"bill","value":{"name":string,"amount":naira,"day":1-31,"months":[1-12...] or [] for monthly,"essential":boolean}}
+{"kind":"bill","value":{"name":string,"amount":naira,"day":1-31,"months":[1-12...] or [] for monthly,"essential":boolean,"movable"?:true,"split"?:{"month":"YYYY-MM","days":[1-31...]}}}
 {"kind":"debt","value":{"lender":string,"balance":naira,"monthlyRatePct":number,"minPayment":naira,"day":1-31}}
 {"kind":"goal","value":{"name":string,"target":naira,"saved":naira,"by":"YYYY-MM","priority":"must"|"want"}}
 {"kind":"preferences","value":{"minBuffer"?:naira,"putFirst"?:[string]}}
+{"kind":"cash","value":{"amount":naira,"month":"YYYY-MM"}}
 {"kind":"event","value":{"what":string,"month":"YYYY-MM"}}
 {"kind":"ended","value":{"key":"bill:<name-slug>"|"debt:<lender-slug>"|"goal:<name-slug>"|"income:<who-slug>"}}
 Rules: amounts are whole naira ("450k" = 450000, "1.8 million" = 1800000). Use the names already known when the person refers to them: {known}.
 A loan "paid off" is a debt with balance 0. A changed salary is a new income fact for the same person. A life event (new job, baby, move) is an event plus the facts it changes.
+"movable" only when they say the day can change. "split" only when the payee has already agreed to equal parts in that month. "cash" is what is in the account at the start of a month.
 Only include what the person actually said. If nothing is a fact, reply [].`;
 
 /** Checks one fact from the model; returns null if anything is off. Numbers never pass unchecked. */
@@ -102,8 +104,13 @@ export function checkFact(raw: unknown): FactValue | null {
         : null;
     case 'bill': {
       const months = Array.isArray(value.months) ? value.months : [];
+      const parts = value.split as { month?: unknown; days?: unknown } | null | undefined;
+      const split = parts && month(parts.month) && Array.isArray(parts.days) && parts.days.length >= 2 && parts.days.length <= 4 && parts.days.every(day) && new Set(parts.days).size === parts.days.length
+        ? { month: parts.month as string, days: [...(parts.days as number[])].sort((a, b) => a - b) }
+        : null;
+      if (parts && !split) return null;
       return text(value.name) && naira(value.amount) && day(value.day) && months.every((m) => Number.isInteger(m) && m >= 1 && m <= 12)
-        ? { kind, value: { name: String(value.name).trim(), amount: Math.round(value.amount as number), day: value.day as number, months: months as number[], essential: value.essential !== false } }
+        ? { kind, value: { name: String(value.name).trim(), amount: Math.round(value.amount as number), day: value.day as number, months: months as number[], essential: value.essential !== false, ...(value.movable === true && { movable: true }), ...(split && { split }) } }
         : null;
     }
     case 'debt':
@@ -126,6 +133,8 @@ export function checkFact(raw: unknown): FactValue | null {
       }
       return Object.keys(out).length ? { kind, value: out } : null;
     }
+    case 'cash':
+      return naira(value.amount) && month(value.month) ? { kind, value: { amount: Math.round(value.amount as number), month: value.month as string } } : null;
     case 'event':
       return text(value.what) && month(value.month) ? { kind, value: { what: String(value.what).trim(), month: value.month as string } } : null;
     case 'ended':

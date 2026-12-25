@@ -5,6 +5,7 @@
 // job, a baby) updates the picture without deleting history: the old memory
 // stays in Meko and explains what the plan used to be.
 
+import { listed, monthAndYear, ordinal } from './dates.js';
 import type { Memory } from './meko.js';
 
 export type Naira = number;
@@ -26,6 +27,10 @@ export interface Bill {
   /** Months it's due (1–12); empty means every month. */
   months: number[];
   essential: boolean;
+  /** The household said the day can move. The plan never moves a bill without this. */
+  movable?: boolean;
+  /** Equal parts agreed for one month, such as school fees in two halves. */
+  split?: { month: string; days: number[] };
 }
 
 export interface Debt {
@@ -53,12 +58,20 @@ export interface Preferences {
   putFirst: string[];
 }
 
+/** What was in the account when a month began. */
+export interface Cash {
+  amount: Naira;
+  /** YYYY-MM */
+  month: string;
+}
+
 export type FactValue =
   | { kind: 'income'; value: Income }
   | { kind: 'bill'; value: Bill }
   | { kind: 'debt'; value: Debt }
   | { kind: 'goal'; value: Goal }
   | { kind: 'preferences'; value: Partial<Preferences> }
+  | { kind: 'cash'; value: Cash }
   | { kind: 'event'; value: { what: string; month: string } }
   | { kind: 'ended'; value: { key: string } };
 
@@ -77,6 +90,8 @@ export interface Profile {
   debts: (Debt & { source: string })[];
   goals: (Goal & { source: string })[];
   preferences: Preferences & { sources: string[] };
+  /** Unknown until the household says, or until the planner has closed a month. */
+  cash?: Cash & { source: string };
   events: { what: string; month: string; source: string }[];
 }
 
@@ -95,6 +110,8 @@ export function factKey(fact: FactValue): string {
       return `goal:${slug(fact.value.name)}`;
     case 'preferences':
       return 'preferences';
+    case 'cash':
+      return 'cash';
     case 'event':
       return `event:${fact.value.month}:${slug(fact.value.what)}`;
     case 'ended':
@@ -109,7 +126,7 @@ export function factOf(memory: Memory): SourcedFact | null {
   const meta = memory.metadata;
   if (!meta || meta.app !== 'payday-planner' || typeof meta.fact !== 'object' || meta.fact === null) return null;
   const fact = meta.fact as FactValue;
-  if (!['income', 'bill', 'debt', 'goal', 'preferences', 'event', 'ended'].includes(fact.kind)) return null;
+  if (!['income', 'bill', 'debt', 'goal', 'preferences', 'cash', 'event', 'ended'].includes(fact.kind)) return null;
   return { key: typeof meta.key === 'string' ? meta.key : factKey(fact), fact, memoryId: memory.id, text: memory.text };
 }
 
@@ -123,6 +140,7 @@ export function buildProfile(household: string, memories: Memory[]): Profile {
   const events: Profile['events'] = [];
   const prefSources: string[] = [];
   let preferences: Preferences = { ...DEFAULT_PREFERENCES };
+  let cash: Profile['cash'];
   for (const memory of memories) {
     const sourced = factOf(memory);
     if (!sourced) continue;
@@ -134,6 +152,10 @@ export function buildProfile(household: string, memories: Memory[]): Profile {
     }
     if (fact.kind === 'event') {
       events.push({ ...fact.value, source: sourced.memoryId });
+      continue;
+    }
+    if (fact.kind === 'cash') {
+      cash = { ...fact.value, source: sourced.memoryId };
       continue;
     }
     if (fact.kind === 'preferences') {
@@ -155,6 +177,7 @@ export function buildProfile(household: string, memories: Memory[]): Profile {
     debts: of('debt').filter((d) => d.balance > 0),
     goals: of('goal'),
     preferences: { ...preferences, sources: prefSources },
+    ...(cash && { cash }),
     events,
   };
 }
@@ -165,7 +188,6 @@ export function factMemory(fact: FactValue, said: string): { text: string; metad
 }
 
 export const naira = (n: Naira) => `₦${Math.round(n).toLocaleString('en-NG')}`;
-export const ordinal = (d: number) => `${d}${d % 10 === 1 && d !== 11 ? 'st' : d % 10 === 2 && d !== 12 ? 'nd' : d % 10 === 3 && d !== 13 ? 'rd' : 'th'}`;
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 export function describe(fact: FactValue): string {
@@ -177,7 +199,8 @@ export function describe(fact: FactValue): string {
     case 'bill': {
       const v = fact.value;
       const when = v.months.length ? `in ${v.months.map((m) => MONTHS[m - 1]).join(', ')}` : 'every month';
-      return `${v.name} costs ${naira(v.amount)}, due on the ${ordinal(v.day)} ${when}${v.essential ? '' : ' (optional)'}`;
+      const parts = v.split ? `; for ${monthAndYear(v.split.month)}, agreed in ${v.split.days.length} equal parts on the ${listed(v.split.days.map(ordinal))}` : '';
+      return `${v.name} costs ${naira(v.amount)}, due on the ${ordinal(v.day)} ${when}${v.essential ? '' : ' (optional)'}${v.movable ? ', though the day can move' : ''}${parts}`;
     }
     case 'debt': {
       const v = fact.value;
@@ -193,6 +216,8 @@ export function describe(fact: FactValue): string {
       if (fact.value.putFirst?.length) parts.push(`put ${fact.value.putFirst.join(', ')} first`);
       return `Preference: ${parts.join('; ') || 'none'}`;
     }
+    case 'cash':
+      return `${naira(fact.value.amount)} in the account at the start of ${monthAndYear(fact.value.month)}`;
     case 'event':
       return `Life event in ${fact.value.month}: ${fact.value.what}`;
     case 'ended':

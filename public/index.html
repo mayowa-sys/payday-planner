@@ -35,6 +35,7 @@
   .chip.bills { border-color:#c9d9f2; } .chip.debt { border-color:#efc9c9; } .chip.savings { border-color:#c5e3cf; } .chip.coordinator { border-color:#e3dcc5; }
   details.noted summary { cursor:pointer; font-size:13px; color:var(--accent); margin-top:4px; }
   .callout { border-left:3px solid var(--warn); background:#fbf3ee; padding:8px 10px; border-radius:6px; margin-top:8px; font-size:13.5px; }
+  .callout.todo { border-left-color:var(--accent); background:var(--soft); }
   .callout.info { border-left-color:var(--muted); background:#f6f5f1; }
   .recall ul { margin:6px 0 0; padding-left:18px; }
   .recall li { margin:2px 0; }
@@ -57,7 +58,13 @@
   tr.line { cursor:pointer; }
   tr.line:hover { background:#faf9f5; }
   .tag { font-size:11px; padding:1px 6px; border-radius:4px; background:#eee; color:#444; white-space:nowrap; }
-  .tag.bills { background:#e8f0fb; } .tag.debt { background:#fbeaea; } .tag.savings { background:#eaf6ee; } .tag.buffer { background:#f3f0e6; }
+  .tag.bills { background:#e8f0fb; } .tag.debt { background:#fbeaea; } .tag.savings { background:#eaf6ee; } .tag.buffer, .tag.hold { background:#f3f0e6; }
+  tr.keep td { background:#fbfaf6; }
+  .trail { margin:8px 0 0; padding:0; list-style:none; }
+  .trail li { position:relative; padding:0 0 10px 20px; border-left:2px solid var(--line); margin-left:5px; }
+  .trail li:last-child { border-left-color:transparent; padding-bottom:0; }
+  .trail li::before { content:''; position:absolute; left:-6px; top:6px; width:10px; height:10px; border-radius:50%; background:var(--accent); }
+  .trail b { font-size:13px; }
   .notes { margin:10px 0 0; padding-left:18px; color:var(--warn); font-size:14px; }
   .trace { background:#fbfaf6; border:1px solid var(--line); border-radius:8px; padding:12px; margin-top:12px; font-size:14px; }
   .trace .mem { display:flex; gap:8px; margin-top:6px; }
@@ -124,6 +131,7 @@ const short = (n) => n >= 1e6 ? '₦' + +(n / 1e6).toFixed(2) + 'm' : n >= 1e3 ?
 const MONTHS = ['January','February','March','April','May','June','July','August','September','October','November','December'];
 const monthName = (ym) => MONTHS[Number(ym.slice(5, 7)) - 1] + ' ' + ym.slice(0, 4);
 const shortMonth = (ym) => MONTHS[Number(ym.slice(5, 7)) - 1].slice(0, 3) + ' ' + ym.slice(0, 4);
+const dayMonth = (date) => Number(date.slice(8)) + ' ' + MONTHS[Number(date.slice(5, 7)) - 1];
 const ord = (d) => d + (d % 10 === 1 && d !== 11 ? 'st' : d % 10 === 2 && d !== 12 ? 'nd' : d % 10 === 3 && d !== 13 ? 'rd' : 'th');
 // Names seen so far, by key, so "Dropped: …" shows the name as the family said it.
 const names = {};
@@ -140,35 +148,34 @@ function chip(f) {
   const v = f.value;
   switch (f.kind) {
     case 'income': return `${v.who} · ${short(v.amount)} on the ${ord(v.day)}${v.kind === 'variable' ? ' (varies)' : ''}`;
-    case 'bill': return `${v.name} · ${short(v.amount)}${v.months.length ? ' in ' + v.months.map((m) => MONTHS[m - 1].slice(0, 3)).join('/') : ''}${v.essential ? '' : ' (optional)'}`;
+    case 'bill': return `${v.name} · ${short(v.amount)}${v.months.length ? ' in ' + v.months.map((m) => MONTHS[m - 1].slice(0, 3)).join('/') : ''}${v.split ? `, ${v.split.days.length} parts in ${MONTHS[Number(v.split.month.slice(5, 7)) - 1]}` : ''}${v.essential ? '' : ' (optional)'}`;
     case 'debt': return v.balance === 0 ? `${v.lender} · paid off` : `${v.lender} · ${short(v.balance)} left at ${v.monthlyRatePct}%/mo`;
     case 'goal': return `${v.name} · ${short(v.saved)} of ${short(v.target)} by ${shortMonth(v.by)}`;
     case 'preferences': return [v.minBuffer !== undefined ? `Keep ${short(v.minBuffer)} buffer` : '', v.putFirst?.length ? `${v.putFirst.join(', ')} first` : ''].filter(Boolean).join(' · ');
+    case 'cash': return `${short(v.amount)} in the account when ${MONTHS[Number(v.month.slice(5, 7)) - 1]} began`;
     case 'event': return v.what;
     case 'ended': return `Dropped: ${pretty(v.key)}`;
   }
   return '';
 }
-const AREA = { 'bills-agent': ['Bills &amp; income', 'bills'], 'debt-agent': ['Debt', 'debt'], 'savings-agent': ['Savings', 'savings'], coordinator: ['Household', 'coordinator'] };
+const AREA = { 'bills-agent': ['Bills &amp; income', 'bills', 'Bills agent'], 'debt-agent': ['Debt', 'debt', 'Debt agent'], 'savings-agent': ['Savings', 'savings', 'Savings agent'], coordinator: ['Household', 'coordinator', 'Coordinator'] };
 
 /** The planner's reply as a card: headline, figures, what it noted, and any problems. */
 function replyCard(r) {
   const plan = r.plan;
-  const behind = plan.lines.filter((l) => l.priority === 3 && l.amount < l.wanted);
-  const extra = plan.lines.find((l) => l.name.endsWith('extra repayment') && l.amount > 0);
-  const month = monthName(plan.month);
+  const month = monthName(plan.month), only = month.split(' ')[0];
+  const hold = plan.lines.find((l) => l.kind === 'hold');
+  const next = hold?.name.replace(/^Held for |'s bills$/g, '');
+  const due = plan.lines.filter((l) => l.kind === 'dueGoal');
+  const late = due.filter((l) => l.amount < l.wanted);
   let head, bad = true;
   if (plan.shortfall > 0) head = `${month} is ${naira(plan.shortfall)} short on bills and loan minimums.`;
-  else if (behind.length) {
-    // Lead with the must-have goals that are fully funded, so good news isn't buried.
-    const onTrack = plan.lines.filter((l) => l.priority === 3 && l.amount >= l.wanted).map((l) => l.name);
-    const gap = `${behind.map((l) => l.name).join(' and ')} ${behind.length > 1 ? 'fall' : 'falls'} ${naira(behind.reduce((s, l) => s + l.wanted - l.amount, 0))} behind`;
-    head = onTrack.length ? `${month}: ${onTrack.join(' and ')} ${onTrack.length > 1 ? 'are' : 'is'} covered, but ${gap}.` : `${month}: ${gap}.`;
-  }
-  else { bad = false; head = `${month} is covered${extra ? `, with ${naira(extra.amount)} extra going to ${extra.name.replace(' extra repayment', '')}` : ''}.`; }
-  const paid = plan.lines.filter((l) => l.amount > 0).length;
+  else if (plan.short) head = `${only} runs ${naira(plan.short.amount)} short on ${dayMonth(plan.short.date)}.`;
+  else if (late.length) head = `${only}'s bills are covered, but ${late.map((l) => `${l.name} is ${naira(l.wanted - l.amount)} short`).join(' and ')}.`;
+  else if (hold && hold.amount < hold.wanted) head = `${only}'s bills are covered, but ${next} will start ${naira(hold.wanted - hold.amount)} short.`;
+  else { bad = false; head = `${only}'s bills are covered${due.length ? ` and ${due.map((l) => l.name).join(' and ')} is fully saved` : ''}.${hold ? ` ${naira(hold.amount)} is held for ${next}.` : ''}`; }
   let html = `<div class="headline ${bad ? 'bad' : ''}">${esc(head)}</div>
-    <div class="figures">${naira(plan.cashIn)} counted in · ${paid} payments planned${plan.leftover ? ` · ${naira(plan.leftover)} left unplanned` : ''} · details in the plan</div>`;
+    <div class="figures">${plan.opening ? `${naira(plan.opening)} in the account · ` : ''}${naira(plan.cashIn)} counted in${plan.low ? ` · lowest point ${naira(plan.low.amount)} on ${dayMonth(plan.low.date)}` : ''}${plan.leftover ? ` · ${naira(plan.leftover)} left unplanned` : ''}</div>`;
   for (const s of r.stored) learn(s.fact);
   if (r.stored.length) {
     const groups = {};
@@ -177,11 +184,9 @@ function replyCard(r) {
     const label = `Noted ${r.stored.length} thing${r.stored.length > 1 ? 's' : ''}`;
     html += r.stored.length > 4 ? `<details class="noted"><summary>${label}</summary>${body}</details>` : `<div style="font-size:13px;color:var(--muted)">${label}</div>${body}`;
   }
-  // The headline already says what's behind; keep the ways to close it and the income caveat.
-  for (const n of plan.notes.filter((x) => !/falls behind unless/.test(x) && !/^Short by/.test(x))) {
-    const info = /counts .* of .*: it varies|income varies/.test(n);
-    html += `<div class="callout ${info ? 'info' : ''}">${esc(n)}</div>`;
-  }
+  for (const t of plan.todo) html += `<div class="callout todo"><b>To do now.</b> ${esc(t)}</div>`;
+  // The headline has the shortfall, and the plan lists every note; here, what changed or needs a look.
+  for (const n of plan.notes.filter((x) => !/^Short by|^To close|income varies/.test(x))) html += `<div class="callout">${esc(n)}</div>`;
   for (const n of r.remarks ?? []) html += `<div class="callout info">${esc(n)}</div>`;
   return html;
 }
@@ -210,7 +215,8 @@ function add(cls, who, html) {
   d.className = 'msg ' + cls;
   d.innerHTML = `<span class="who">${esc(who)}</span>${html}`;
   log.appendChild(d);
-  log.scrollTop = log.scrollHeight;
+  // To the end, but never past the start of a message longer than the box: its headline comes first.
+  log.scrollTop += Math.min(log.scrollHeight - log.scrollTop, d.getBoundingClientRect().top - log.getBoundingClientRect().top - 8);
 }
 function busy(on) { for (const b of document.querySelectorAll('button')) b.disabled = on || b.dataset.locked === '1'; }
 function fail(e) { $('err').textContent = e.message; }
@@ -319,12 +325,17 @@ async function tell(said) {
 function renderPlan(plan) {
   $('trace').innerHTML = ''; $('planErr').textContent = '';
   if (!plan) { $('planTitle').textContent = "This month's plan"; $('plan').innerHTML = '<p class="empty">No plan yet.</p>'; return; }
-  $('planTitle').textContent = `${monthName(plan.month)}: ${naira(plan.cashIn)} counted in`;
-  const rows = plan.lines.map((l, i) => `<tr class="line ${l.amount < l.wanted && l.priority <= 3 ? 'short' : ''}" data-name="${esc(l.name)}">
-      <td>${esc(l.date.slice(8))}</td><td>${esc(l.name)} <span class="tag ${l.area}">${l.area}</span></td>
+  $('planTitle').textContent = `${monthName(plan.month)}: ${plan.opening ? `${naira(plan.opening)} in the account, ` : ''}${naira(plan.cashIn)} counted in`;
+  // Payments by day, then what stays in the account.
+  const keeps = (l) => l.kind === 'hold' || l.kind === 'buffer';
+  const must = (l) => !['extraDebt', 'wantGoal', 'optionalBill'].includes(l.kind);
+  const ordered = [...plan.lines.filter((l) => !keeps(l)).sort((a, b) => a.date.localeCompare(b.date)), ...plan.lines.filter(keeps)];
+  const rows = ordered.map((l) => `<tr class="line ${l.amount < l.wanted && must(l) ? 'short' : ''} ${keeps(l) ? 'keep' : ''}" data-name="${esc(l.name)}">
+      <td>${keeps(l) ? 'kept' : Number(l.date.slice(8))}${l.movedFrom ? `<br><small>usually ${Number(l.movedFrom.slice(8))}</small>` : ''}</td><td>${esc(l.name)} <span class="tag ${l.area}">${l.area}</span></td>
       <td class="n">${naira(l.amount)}${l.amount < l.wanted ? `<br><small>of ${naira(l.wanted)}</small>` : ''}</td><td><button class="ghost" style="padding:2px 8px">why?</button></td></tr>`).join('');
   $('plan').innerHTML = `<table><tr><th>Day</th><th>Line</th><th class="n">Amount</th><th></th></tr>${rows}
     ${plan.leftover ? `<tr><td></td><td>Left unplanned</td><td class="n">${naira(plan.leftover)}</td><td></td></tr>` : ''}</table>
+    ${plan.todo.map((t) => `<div class="callout todo"><b>To do now.</b> ${esc(t)}</div>`).join('')}
     ${plan.notes.length ? `<ul class="notes">${plan.notes.map((n) => `<li>${esc(n)}</li>`).join('')}</ul>` : ''}`;
   for (const tr of $('plan').querySelectorAll('tr.line')) tr.onclick = () => explain(tr.dataset.name);
 }
@@ -334,9 +345,9 @@ async function explain(name) {
   $('trace').innerHTML = `<div class="trace loading">Looking up why ${esc(name)} is in the plan…</div>`;
   try {
     const e = await call('/api/explain', { session: current.number, line: name });
-    $('trace').innerHTML = `<div class="trace"><b>Why ${esc(e.line.name)}?</b> ${esc(e.line.why)}.
-      <div style="margin-top:6px">Proposed by <b>${esc(e.agent)}</b>; funded by the coordinator in priority order.</div>
-      ${e.because.length ? e.because.map((b) => `<div class="mem"><code>${esc(b.memoryId)}</code><span>${esc(b.text)}</span></div>`).join('') : '<div class="mem">Default setting: no memory behind it.</div>'}
+    $('trace').innerHTML = `<div class="trace"><b>Why ${esc(e.line.name)}?</b> ${e.line.kind === 'extraDebt' || e.line.kind === 'hold' ? '' : esc(e.line.why) + '.'}
+      ${e.notes.length ? `<ol class="trail">${e.notes.map((n) => `${n.paper ? `<li><b>${esc(n.paper.source)}</b> (knowledge base)<br>“${esc(n.paper.says)}”</li>` : ''}<li><b>${esc(AREA[n.agent]?.[2] ?? n.agent)}</b> wrote a note <code>${esc(n.memoryId.slice(0, 8))}</code><br>${esc(n.text)}</li>`).join('')}<li><b>Coordinator</b><br>${naira(e.line.amount)} of ${naira(e.line.wanted)} for ${esc(e.line.name)}.</li></ol>` : `<div style="margin-top:6px">Proposed by <b>${esc(e.agent)}</b>; funded by the coordinator in priority order.</div>`}
+      ${e.because.length ? e.because.map((b) => `<div class="mem"><code>${esc(b.memoryId)}</code><span>${esc(b.text)}</span></div>`).join('') : e.notes.length ? '' : '<div class="mem">Default setting: no memory behind it.</div>'}
       ${(e.documents || []).map((d) => `<div class="mem"><code>doc</code><span><b>${esc(d.source)}</b> (knowledge base): ${d.says.map(esc).join(' ')}</span></div>`).join('')}</div>`;
   } catch (err) { $('trace').innerHTML = ''; $('planErr').textContent = err.message; }
 }
@@ -376,10 +387,10 @@ async function mems() {
   const notes = working.filter((m) => m.metadata?.app === 'payday-planner-note');
   const parts = [];
   if (facts.length) parts.push(`<details open><summary><b>Household facts</b>: ${facts.length - was.size} now${was.size ? `, ${was.size} replaced and kept as history` : ''}. Each was written by the specialist that owns it</summary><ul>${facts.map(li).join('')}</ul></details>`);
-  if (notes.length) parts.push(`<details><summary><b>Specialists' notes</b>: ${notes.length}</summary><ul>${notes.map(li).join('')}</ul></details>`);
+  if (notes.length) parts.push(`<details><summary><b>Specialists' notes</b>: ${notes.length}, read by the others before they plan</summary><ul>${notes.map(li).join('')}</ul></details>`);
   if (history.length) parts.push(`<details open><summary><b>History</b>: closed months, promoted to the datapack's knowledge</summary><ul>${history.map(li).join('')}</ul></details>`);
   const docs = facts.length ? await call('/api/documents', {}).catch(() => null) : null;
-  if (docs?.documents?.length) parts.push(`<details><summary><b>Household documents</b>: ${docs.documents.length} in the knowledge base, searched when you ask "why?"</summary><ul>${docs.documents.map((d) => `<li>${esc(d.filename)} <span class="pill shared">${esc(d.agent)}</span> ${esc(d.state)}</li>`).join('')}</ul></details>`);
+  if (docs?.documents?.length) parts.push(`<details><summary><b>Household documents</b>: ${docs.documents.length} in the knowledge base, read when a month is planned and when you ask "why?"</summary><ul>${docs.documents.map((d) => `<li>${esc(d.filename)} <span class="pill shared">${esc(d.agent)}</span> ${esc(d.state)}</li>`).join('')}</ul></details>`);
   if (facts.length && info.kind === 'meko') parts.push('<details id="quality"><summary><b>Search quality</b>: Meko\'s own report on this datapack</summary><div class="loading">Asking Meko…</div></details>');
   $('mems').innerHTML = parts.join('') || '<p class="empty">Nothing yet.</p>';
   if ($('quality')) $('quality').ontoggle = () => quality($('quality').querySelector('div'));

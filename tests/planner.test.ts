@@ -6,9 +6,15 @@ import { MemoryStore } from '../src/meko.js';
 import { Planner, relevantSentences } from '../src/planner.js';
 import { STORY } from '../src/story.js';
 
+const docs = ['tenancy-agreement.md', 'fairmoney-loan-terms.md', 'carbon-loan-terms.md', 'school-fees-schedule.md'].map((filename) => ({
+  filename,
+  content: readFileSync(new URL(`../knowledge/${filename}`, import.meta.url), 'utf8'),
+}));
+
 async function runStory(upTo = STORY.length) {
   const store = new MemoryStore();
   const planner = new Planner(store, HOUSEHOLD);
+  await planner.loadDocuments(docs);
   const plans = [];
   for (const s of STORY.slice(0, upTo)) {
     const session = await planner.startSession(s.number, s.month, s.title);
@@ -25,7 +31,7 @@ describe('three sessions', () => {
     const { plans } = await runStory(2);
     const recalled = plans[1]!.opener.memory.map((m) => m.text).join('\n');
     expect(recalled).toMatch(/Rent/);
-    expect(recalled).toMatch(/₦1,400,000 saved/); // December's top-up was written back at month close
+    expect(recalled).toMatch(/₦1,210,000 saved/); // December's top-up was written back at month close
   });
 
   it('writes facts as the owning specialist, with notes and promoted history', async () => {
@@ -62,8 +68,9 @@ describe('three sessions', () => {
 
   it('records a decision trace and the plan artifact for every turn', async () => {
     const { store } = await runStory();
-    expect(store.conversations.size).toBe(3);
-    for (const c of store.conversations.values()) {
+    const sessions = [...store.conversations].filter(([id]) => id.includes('-session-'));
+    expect(sessions).toHaveLength(3);
+    for (const [, c] of sessions) {
       expect(c.messages[0]?.reasoning).toMatch(/\[memories: mem_/);
     }
     expect(store.artifacts.size).toBe(3);
@@ -99,11 +106,6 @@ describe('model extraction', () => {
 });
 
 describe('household documents in the knowledge base', () => {
-  const docs = ['tenancy-agreement.md', 'fairmoney-loan-terms.md', 'carbon-loan-terms.md', 'school-fees-schedule.md'].map((filename) => ({
-    filename,
-    content: readFileSync(new URL(`../knowledge/${filename}`, import.meta.url), 'utf8'),
-  }));
-
   it('uploads each document once, as the specialist that owns it, and waits for indexing', async () => {
     const store = new MemoryStore();
     const planner = new Planner(store, HOUSEHOLD);

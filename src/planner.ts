@@ -3,17 +3,21 @@
 // - What the household says becomes facts (model extraction, checked in code).
 // - Each fact is written to the household's Meko memory by the specialist that
 //   owns it (bills, debt, savings); every agent plans from the same memory.
-// - Specialists also leave working notes (what they pushed for and why).
-// - The coordinator rebuilds the profile from memory, funds the month in code,
-//   stores the plan as an artifact and records a decision trace for every line.
+// - The specialists then plan the month through notes in the same memory: each reads
+//   the ones before it and writes its own (see team.ts).
+// - The coordinator funds the month from the facts and the notes, in code, stores the
+//   plan as an artifact and records a decision trace for every line.
 // - Closing a month writes what was paid back to memory, so the next session
 //   starts from where this one ended, and promotes a summary of the month into
 //   the datapack's knowledge as household history.
 
+import { nextMonth } from './dates.js';
 import { bornAt, newHouseholdId } from './household-id.js';
 import type { ContextStore, Memory, Passage } from './meko.js';
 import { EXTRACT_SYSTEM, type Llm, parseFacts } from './llm.js';
-import { type AgentId, compare, extraDebtTarget, makePlan, type Plan, type PlanLine } from './plan.js';
+import { type Note, notesFor } from './notes.js';
+import { type AgentId, compare, interestOn, makePlan, type Plan, type PlanLine } from './plan.js';
+import { type Board, confer, isAbout, type Papers, scratchBoard, sentences } from './team.js';
 import { buildProfile, describe, type FactValue, factKey, factMemory, naira, type Profile } from './profile.js';
 
 export const AGENTS: Record<AgentId, string> = {
@@ -27,6 +31,7 @@ export function ownerOf(fact: FactValue): AgentId {
   switch (fact.kind) {
     case 'income':
     case 'bill':
+    case 'cash':
       return 'bills-agent';
     case 'debt':
       return 'debt-agent';
@@ -81,6 +86,8 @@ export interface Explanation {
   line: PlanLine;
   agent: string;
   because: { memoryId: string; text: string }[];
+  /** The specialists' notes that led here, in the order they were written, with the paper a note relied on. */
+  notes: { agent: AgentId; memoryId: string; text: string; paper?: { source: string; says: string } }[];
   /** What the household's documents in the knowledge base say about this line. */
   documents: { source: string; says: string[] }[];
 }
@@ -104,14 +111,9 @@ const TERMS = /\b(due|late|grace|charge|surcharge|penalty|notice|early repayment
  * line, or those about dates and penalties in a document about it.
  */
 export function relevantSentences(passage: Passage, lineName: string): string[] {
-  const words = lineName.toLowerCase().match(/[a-z]{3,}/g)?.filter((w) => !['minimum', 'extra', 'fund'].includes(w)) ?? [];
-  const about = (t: string) => words.some((w) => t.toLowerCase().includes(w));
-  if (!about(`${passage.source ?? ''} ${passage.text}`)) return [];
-  return passage.text
-    .replace(/([.:])(?=[A-Z₦])/g, '$1 ')
-    .split(/(?<=\.)\s+(?=[A-Z₦])|\n+/)
-    .map((x) => x.replace(/^[-•]\s*/, '').trim())
-    .filter((x) => x && !/^synthetic demo document/i.test(x) && TERMS.test(x))
+  if (!isAbout(passage, lineName)) return [];
+  return sentences(passage.text)
+    .filter((x) => !/^synthetic demo document/i.test(x) && TERMS.test(x))
     // Penalties first, then deadlines, then the rest; document order within each.
     .map((x, i) => ({ x, i, rank: /\b(late|grace|surcharge|penalty)\b/i.test(x) ? 0 : /\b(due|renewal|instalments?)\b/i.test(x) ? 1 : 2 }))
     .sort((a, b) => a.rank - b.rank || a.i - b.i)
@@ -208,7 +210,10 @@ export class Planner {
     // Search ranks by meaning, and a one-word name like "rent" can rank below other bills.
     // When the family names a bill, goal, loan or earner outright, that fact comes first.
     // That holds even when search found it lower down, below the six shown.
-    const named = working.filter((m) => current.get(keyOf(m)) === m && !ended.has(keyOf(m)) && mentions(query, m));
+    const isLatest = (m: Memory) => current.get(keyOf(m)) === m && !ended.has(keyOf(m));
+    // A note an earlier month left for this one comes first of all.
+    const left = working.filter((m) => isLatest(m) && (m.metadata?.note as { data?: { forMonth?: string; amount?: number } } | undefined)?.data?.forMonth === session.month && (m.metadata!.note as { data: { amount: number } }).data.amount > 0);
+    const named = [...left, ...working.filter((m) => isLatest(m) && mentions(query, m))];
     const first = new Set(named.map(keyOf));
     const rest = memory.filter((m) => !first.has(keyOf(m)));
     // Other households can fill the search results, so match words in this one's memory as well.
@@ -239,7 +244,7 @@ export class Planner {
     }
     const facts = quoted.map((q) => q.fact);
     const stored = await this.rememberQuoted(session, quoted);
-    const { plan, artifact } = await this.planMonth(session, said);
+    const { plan, artifact } = await this.planMonth(session, said, stored.map((s) => s.memoryId));
     const remarks = await this.remarks(session.month, stored);
     return { facts, rejected, stored, plan, reply: [summarise(plan, stored), ...remarks].join('\n'), remarks, artifact };
   }
@@ -252,14 +257,14 @@ export class Planner {
     const requests = stored.filter((s) => s.fact.kind === 'ended' || (s.fact.kind === 'preferences' && s.fact.value.putFirst?.length));
     if (!requests.length) return [];
     const memories = during(await this.memories(), month);
-    const planFrom = (list: Memory[]) => makePlan(buildProfile(this.household, list), month);
-    const now = planFrom(memories);
-    return requests.flatMap(({ fact, memoryId }) => {
-      const without = planFrom(memories.filter((m) => m.id !== memoryId));
-      if (compare(without, now).length) return [];
+    const planFrom = (list: Memory[]) => confer(buildProfile(this.household, list), month, this.papers, scratchBoard());
+    const now = await planFrom(memories);
+    const without = await Promise.all(requests.map(({ memoryId }) => planFrom(memories.filter((m) => m.id !== memoryId))));
+    return requests.flatMap(({ fact }, i) => {
+      if (compare(without[i]!, now).length) return [];
       if (fact.kind === 'ended') return [`Dropping ${this.nameOf(memories, fact.value.key)} frees nothing this month: the plan had no money for it.`];
       const names = fact.kind === 'preferences' ? (fact.value.putFirst ?? []) : [];
-      const leader = without.lines.find((l) => l.area === 'savings')?.name.toLowerCase();
+      const leader = without[i]!.lines.find((l) => l.area === 'savings')?.name.toLowerCase();
       const led = names.length === 1 && leader !== undefined && leader.startsWith(names[0]!.toLowerCase());
       return [led ? `${names[0]} already came first among your goals, so this moves no money this month.` : `Putting ${names.join(' and ')} first moves no money this month.`];
     });
@@ -338,13 +343,47 @@ export class Planner {
     const [working, history] = await Promise.all([this.workingMemory(), this.history()]);
     const closed = new Set(history.map((m) => m.metadata?.month));
     const told = new Set(working.filter((m) => m.metadata?.closes === undefined && typeof m.metadata?.month === 'string').map((m) => m.metadata!.month as string));
-    return [...told].sort().map((month) => ({ month, plan: makePlan(buildProfile(this.household, during(working, month)), month), closed: closed.has(month) }));
+    return [...told].sort().map((month) => ({ month, plan: makePlan(buildProfile(this.household, during(working, month)), month, notesFor(working, month)), closed: closed.has(month) }));
   }
 
-  /** The coordinator funds the month, stores the plan, and records a trace of every decision. */
-  async planMonth(session: Session, input: string): Promise<{ plan: Plan; artifact: string }> {
-    const profile = buildProfile(this.household, during(await this.memories(), session.month));
-    const plan = makePlan(profile, session.month);
+  /** What the family's papers say about a bill. */
+  private readonly papers: Papers = (name) => this.store.searchKnowledge({ query: `${name}: due date, late payment, instalments and penalties`, agentId: 'bills-agent', limit: 4 });
+
+  /** This household's memory once it holds these ids: Meko can take a moment to show what was just saved. */
+  private async including(ids: string[]): Promise<Memory[]> {
+    for (let attempt = 0; ; attempt++) {
+      const working = await this.workingMemory();
+      const there = new Set(working.map((m) => m.id));
+      if (ids.every((id) => there.has(id))) return working;
+      // Planning without them would give the family a wrong plan, so stop instead.
+      if (attempt >= 6) throw new Error('Meko has not shown a memory it just saved.');
+      await new Promise((r) => setTimeout(r, 150 * 2 ** attempt));
+    }
+  }
+
+  /** The notes for a month, kept in Meko: every read here is a read from there. */
+  private board(session: Session, known: Note[]): Board {
+    const written: string[] = [];
+    return {
+      read: async () => notesFor(await this.including(written), session.month),
+      write: async (note) => {
+        const same = known.find((n) => n.data.topic === note.data.topic && JSON.stringify([n.text, n.data, n.because]) === JSON.stringify([note.text, note.data, note.because]));
+        if (same) return; // already on the board from an earlier turn
+        written.push(await this.store.addMemory({
+          text: note.text,
+          agentId: note.agent,
+          conversationId: session.conversationId,
+          metadata: { app: 'payday-planner-note', key: `note:${session.month}:${note.data.topic}`, note: { data: note.data, because: note.because }, month: session.month, at: this.stamp(), run: this.run },
+        }));
+      },
+    };
+  }
+
+  /** The team plans the month through its notes; the coordinator stores the plan and records a trace of every decision. */
+  async planMonth(session: Session, input: string, justStored: string[] = []): Promise<{ plan: Plan; artifact: string }> {
+    const working = await this.including(justStored);
+    const profile = buildProfile(this.household, during(working, session.month));
+    const plan = await confer(profile, session.month, this.papers, this.board(session, notesFor(working, session.month)));
     const artifact = await this.store.putArtifact({
       filename: `plan-${session.month}.json`,
       content: JSON.stringify(plan, null, 2),
@@ -361,29 +400,29 @@ export class Planner {
       reasoning: plan.lines.map((l) => `${l.name}: ${l.why} [memories: ${l.sources.join(', ') || 'default'}]`).join('\n'),
       metadata: { app: 'payday-planner', month: plan.month, cashIn: plan.cashIn, shortfall: plan.shortfall, artifact },
     });
-    await this.workingNotes(session, profile, plan);
     return { plan, artifact };
   }
 
-  /** Notes each specialist leaves for the team: what it pushed for and why. */
-  private async workingNotes(session: Session, profile: Profile, plan: Plan): Promise<void> {
-    const target = extraDebtTarget(profile);
-    const notes: [AgentId, string][] = [];
-    if (target) notes.push(['debt-agent', `${plan.month}: ${target.lender} at ${target.monthlyRatePct}% a month is the loan to pay down first.`]);
-    const behind = plan.lines.filter((l) => l.area === 'savings' && l.amount < l.wanted);
-    if (behind.length) notes.push(['savings-agent', `${plan.month}: behind on ${behind.map((l) => `${l.name} (${naira(l.wanted - l.amount)} short)`).join(', ')}.`]);
-    for (const [agentId, text] of notes) {
-      await this.store.addMemory({ text, agentId, conversationId: session.conversationId, metadata: { app: 'payday-planner-note', month: plan.month, at: this.stamp(), run: this.run } });
-    }
-  }
-
-  /** Why a line is in the plan: the agent that proposed it and the memories behind it. */
+  /** Why a line is in the plan: the facts, the papers and the specialists' notes that led to it. */
   async explain(plan: Plan, lineName: string): Promise<Explanation | null> {
     const line = plan.lines.find((l) => l.name.toLowerCase() === lineName.toLowerCase()) ?? plan.lines.find((l) => l.name.toLowerCase().includes(lineName.toLowerCase()));
     if (!line) return null;
-    const byId = new Map((await this.memories()).map((m) => [m.id, m.text]));
-    const name = line.name.replace(/\s*\(.*\)$/, '');
-    const passages = await this.store.searchKnowledge({ query: `${name}: due date, late payment and penalties`, agentId: line.agent, limit: 4 }).catch(() => []);
+    const working = await this.workingMemory();
+    const byId = new Map(working.map((m) => [m.id, m]));
+    const board = new Map(notesFor(working, plan.month).map((n) => [n.id, n]));
+    // Follow the notes back: a line rests on a note, which may rest on another agent's.
+    const chain: Note[] = [];
+    const follow = (id: string) => {
+      const note = board.get(id);
+      if (!note || chain.includes(note)) return;
+      note.because.forEach(follow);
+      chain.push(note);
+    };
+    line.sources.forEach(follow);
+    const facts = line.sources.filter((id) => !board.has(id));
+
+    const name = line.name.replace(/\s*\(.*\)$/, '').replace(/ (minimum|extra repayment)$/, '');
+    const passages = line.kind === 'hold' || line.kind === 'buffer' ? [] : await this.papers(name).catch(() => []);
     const documents = passages
       .map((p) => ({ source: p.source ?? 'Household document', says: relevantSentences(p, name) }))
       .filter((d) => d.says.length)
@@ -391,7 +430,11 @@ export class Planner {
     return {
       line,
       agent: AGENTS[line.agent],
-      because: line.sources.map((id) => ({ memoryId: id, text: byId.get(id) ?? '(memory not found)' })),
+      because: facts.map((id) => ({ memoryId: id, text: byId.get(id)?.text ?? '(memory not found)' })),
+      notes: chain.map((n) => {
+        const split = n.data.topic === 'hold' ? n.data.split : undefined;
+        return { agent: n.agent, memoryId: n.id, text: n.text, ...(split && { paper: { source: split.source, says: split.says } }) };
+      }),
       documents,
     };
   }
@@ -415,11 +458,13 @@ export class Planner {
     for (const d of profile.debts) {
       const names = [`${d.lender} minimum`, `${d.lender} extra repayment`];
       const paid = plan.lines.filter((l) => l.area === 'debt' && names.includes(l.name)).reduce((s, l) => s + l.amount, 0);
-      const interest = Math.round((d.balance * d.monthlyRatePct) / 100);
       // Interest is charged whether or not anything was paid.
-      const balance = Math.max(0, d.balance + interest - paid);
+      const balance = Math.max(0, d.balance + interestOn(d) - paid);
       if (balance !== d.balance) facts.push({ kind: 'debt', value: { ...stripSource(d), balance } });
     }
+    // What the plan kept back is in the account when next month begins.
+    const kept = plan.opening + plan.cashIn - plan.lines.filter(isPaid).reduce((s, l) => s + l.amount, 0);
+    facts.push({ kind: 'cash', value: { amount: Math.max(0, kept), month: nextMonth(plan.month) } });
     const written = new Set(working.filter((m) => m.metadata?.closes === plan.month).map((m) => m.metadata?.key));
     const stored = await this.rememberQuoted(
       session,
@@ -427,10 +472,10 @@ export class Planner {
       { closes: plan.month },
     );
     // The month itself becomes history: a summary promoted into the datapack's knowledge.
-    const paid = plan.lines.filter((l) => l.amount > 0).map((l) => `${l.name} ${naira(l.amount)}`).join(', ');
+    const paid = plan.lines.filter((l) => l.amount > 0 && isPaid(l)).map((l) => `${l.name} ${naira(l.amount)}`).join(', ');
     const waiting = working.find((m) => m.metadata?.app === 'payday-planner-history' && m.metadata.month === plan.month);
     const summaryId = waiting?.id ?? await this.store.addMemory({
-      text: `${plan.month} closed for the ${this.household.replace(/-/g, ' ')}: ${naira(plan.cashIn)} counted in; paid ${paid}.${plan.shortfall ? ` Short by ${naira(plan.shortfall)}.` : ''}`,
+      text: `${plan.month} closed for the ${this.household.replace(/-/g, ' ')}: ${naira(plan.cashIn)} counted in; paid ${paid}; ${naira(kept)} kept in the account.${plan.shortfall ? ` Short by ${naira(plan.shortfall)}.` : ''}`,
       agentId: 'coordinator',
       conversationId: session.conversationId,
       metadata: { app: 'payday-planner-history', month: plan.month, at: this.stamp(), run: this.run },
@@ -446,8 +491,8 @@ export class Planner {
       const { text, metadata } = factMemory(fact, 'what-if');
       return { id: `what-if-${i}`, text, agentId: ownerOf(fact), shared: true, metadata } satisfies Memory;
     });
-    const before = makePlan(buildProfile(this.household, memories), month);
-    const after = makePlan(buildProfile(this.household, [...memories, ...extra]), month);
+    const planFrom = (list: Memory[]) => confer(buildProfile(this.household, list), month, this.papers, scratchBoard());
+    const [before, after] = await Promise.all([planFrom(memories), planFrom([...memories, ...extra])]);
     return { before, after, changes: compare(before, after) };
   }
 
@@ -455,6 +500,9 @@ export class Planner {
     return Date.now() * 1000 + (this.seq++ % 1000);
   }
 }
+
+/** Money that leaves the account, as opposed to what is kept in it. */
+const isPaid = (l: PlanLine) => l.kind !== 'hold' && l.kind !== 'buffer';
 
 /** What memory held while a month was being planned: everything up to it, but not what closing it wrote. */
 function during(memories: Memory[], month: string): Memory[] {
@@ -481,11 +529,11 @@ function stripSource<T extends { source: string }>(x: T): Omit<T, 'source'> {
 export function summarise(plan: Plan, stored: Stored[]): string {
   const lines: string[] = [];
   if (stored.length) lines.push(`Noted: ${stored.map((s) => describe(s.fact)).join('; ')}.`);
-  lines.push(`For ${plan.month}: ${naira(plan.cashIn)} coming in.`);
+  lines.push(`For ${plan.month}: ${plan.opening ? `${naira(plan.opening)} in the account and ` : ''}${naira(plan.cashIn)} coming in.`);
   for (const l of plan.lines.filter((x) => x.amount > 0)) {
     lines.push(`- ${l.date.slice(8)}: ${l.name}, ${naira(l.amount)}${l.amount < l.wanted ? ` of ${naira(l.wanted)}` : ''}`);
   }
   if (plan.leftover > 0) lines.push(`${naira(plan.leftover)} is left unplanned.`);
-  lines.push(...plan.notes);
+  lines.push(...plan.todo.map((t) => `To do: ${t}`), ...plan.notes);
   return lines.join('\n');
 }

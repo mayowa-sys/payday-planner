@@ -13,11 +13,11 @@ export const HOUSEHOLD = 'okafor-family';
 export const FIRST_SESSION: { said: string; fact: FactValue }[] = [
   { said: 'Ada: my salary is 450k after tax, it lands on the 25th', fact: { kind: 'income', value: { who: 'Ada', amount: 450_000, day: 25, kind: 'fixed' } } },
   { said: 'Tunde: design jobs bring in about 150k a month, usually mid-month', fact: { kind: 'income', value: { who: 'Tunde', amount: 150_000, day: 15, kind: 'variable' } } },
-  { said: 'Food and household shopping is around 120k a month', fact: { kind: 'bill', value: { name: 'Food and household', amount: 120_000, day: 26, months: [], essential: true } } },
+  { said: 'Food and household shopping is around 120k a month, usually on the 26th once Ada is paid, but the day can move', fact: { kind: 'bill', value: { name: 'Food and household', amount: 120_000, day: 26, months: [], essential: true, movable: true } } },
   { said: 'Prepaid electricity, roughly 30k a month', fact: { kind: 'bill', value: { name: 'Electricity', amount: 30_000, day: 1, months: [], essential: true } } },
   { said: 'Lumen Fibre internet, 12.5k on the 3rd', fact: { kind: 'bill', value: { name: 'Lumen Fibre internet', amount: 12_500, day: 3, months: [], essential: true } } },
   { said: "Ada's FitHub membership, 5k on the 10th", fact: { kind: 'bill', value: { name: 'FitHub gym', amount: 5_000, day: 10, months: [], essential: false } } },
-  { said: 'Transport for both of us, about 60k a month', fact: { kind: 'bill', value: { name: 'Transport', amount: 60_000, day: 26, months: [], essential: true } } },
+  { said: 'Transport for both of us, about 60k a month, also on the 26th, and that can move too', fact: { kind: 'bill', value: { name: 'Transport', amount: 60_000, day: 26, months: [], essential: true, movable: true } } },
   { said: "Chidi's school fees are 250k a term: January, April and September", fact: { kind: 'bill', value: { name: 'School fees', amount: 250_000, day: 8, months: [1, 4, 9], essential: true } } },
   { said: 'Carbon loan: 300k left, 5% a month, at least 40k on the 28th', fact: { kind: 'debt', value: { lender: 'Carbon', balance: 300_000, monthlyRatePct: 5, minPayment: 40_000, day: 28 } } },
   { said: 'FairMoney: 80k left at 10% a month, minimum 20k on the 5th', fact: { kind: 'debt', value: { lender: 'FairMoney', balance: 80_000, monthlyRatePct: 10, minPayment: 20_000, day: 5 } } },

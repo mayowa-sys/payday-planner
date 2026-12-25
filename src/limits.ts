@@ -21,8 +21,8 @@ export interface Limits {
 }
 
 /**
- * One play of the three sessions takes about 3 searches, 3 turns and 32 memories, so a visitor gets
- * about six a day. The counts live in this process, so a restart sets them back to zero.
+ * One play of the three sessions takes about 5 searches, 3 turns and 39 memories, so a visitor gets
+ * about five a day. The counts live in this process, so a restart sets them back to zero.
  */
 export const DAILY: Limits = {
   visitor: { searches: 25, turns: 25, memories: 220 },

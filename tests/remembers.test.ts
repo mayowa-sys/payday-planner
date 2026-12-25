@@ -221,6 +221,7 @@ describe("Meko's one-time allowance", () => {
       const before = papers.mock.calls.length;
       const why = await server.post('/api/explain', { household: id, session: 1, line: 'Rent' });
       expect(why.data.documents[0].source).toMatch(/^Tenancy agreement/);
+      expect(why.data.notes[0].paper.source).toMatch(/fees schedule/);
       if (i > 0) expect(papers.mock.calls.length).toBe(before);
     }
   });

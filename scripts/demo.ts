@@ -1,6 +1,7 @@
 // Runs the three-session story in the terminal. Uses Meko when MEKO_API_KEY is set
 // (Cloud or local), otherwise the in-memory stand-in. Each run is a new household, so
 // nothing from an earlier run is read or deleted.
+import { readdirSync, readFileSync } from 'node:fs';
 import { storeFromEnv } from '../src/config.js';
 import { HOUSEHOLD } from '../src/household.js';
 import { Planner } from '../src/planner.js';
@@ -11,6 +12,8 @@ const { store, label } = storeFromEnv(process.env);
 console.log(`Context store: ${label}`);
 console.log('');
 const planner = new Planner(store, HOUSEHOLD);
+const papers = new URL('../knowledge/', import.meta.url);
+await planner.loadDocuments(readdirSync(papers).filter((f) => f.endsWith('.md')).sort().map((filename) => ({ filename, content: readFileSync(new URL(filename, papers), 'utf8') })));
 
 for (const s of STORY) {
   const session = await planner.startSession(s.number, s.month, s.title);
@@ -28,7 +31,11 @@ for (const s of STORY) {
   if (plan && s.why) {
     const e = await planner.explain(plan, s.why);
     if (e) {
-      console.log(`Why "${e.line.name}"? ${e.line.why}. Proposed by ${e.agent}. Based on:`);
+      console.log(`Why "${e.line.name}"? ${e.line.why}.`);
+      for (const n of e.notes) {
+        if (n.paper) console.log(`  · ${n.paper.source}: "${n.paper.says}"`);
+        console.log(`  · ${n.agent} [${n.memoryId}]: ${n.text}`);
+      }
       for (const b of e.because) console.log(`  · [${b.memoryId}] ${b.text}`);
     }
   }

@@ -1,8 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { FIRST_SESSION, HOUSEHOLD } from '../src/household.js';
 import { MemoryStore, tagged, untagged } from '../src/meko.js';
-import { compare, makePlan, monthsBetween } from '../src/plan.js';
-import { buildProfile, factMemory, type FactValue } from '../src/profile.js';
+import { monthsBetween } from '../src/dates.js';
+import { compare } from '../src/plan.js';
+import { buildProfile, factMemory, type FactValue, type Profile } from '../src/profile.js';
+import { confer, scratchBoard } from '../src/team.js';
+
+/** The team's plan, with no family papers to read. */
+const planFor = (profile: Profile, month: string) => confer(profile, month, async () => [], scratchBoard());
 
 async function seeded(extra: FactValue[] = []) {
   const store = new MemoryStore();
@@ -38,13 +43,16 @@ describe('profile', () => {
 describe('plan', () => {
   it('funds essentials, minimums, rent and the buffer, then the costliest loan', async () => {
     const { profile } = await seeded();
-    const plan = makePlan(profile, '2026-12');
+    // November: December has no school fees, so the month ahead is an ordinary one.
+    const plan = await planFor(profile, '2026-11');
     expect(plan.cashIn).toBe(450_000 + 90_000);
     const by = (n: string) => plan.lines.find((l) => l.name === n);
-    // 540k in: 222.5k essential bills + 60k minimums leave room for the 200k rent top-up.
-    expect(by('Rent')).toMatchObject({ wanted: 200_000, amount: 200_000 });
+    // 540k in, less 222.5k essential bills and 60k minimums: 257.5k left. December's bills before
+    // pay take 62.5k, the buffer 25k and rent 600k / 4 = 150k, which leaves 20k for the loan.
+    expect(by("Held for December's bills")?.amount).toBe(62_500);
+    expect(by('Rent')).toMatchObject({ wanted: 150_000, amount: 150_000 });
     expect(by('Cash buffer until payday')?.amount).toBe(25_000);
-    expect(by('FairMoney extra repayment')?.amount).toBe(32_500);
+    expect(by('FairMoney extra repayment')?.amount).toBe(20_000);
     expect(by('FairMoney minimum')?.amount).toBe(20_000);
     expect(by('Carbon minimum')?.amount).toBe(40_000);
     expect(plan.shortfall).toBe(0);
@@ -55,8 +63,8 @@ describe('plan', () => {
 
   it('cites the memory behind every line', async () => {
     const { store, profile } = await seeded();
-    const ids = new Set(store.memories.map((m) => m.id));
-    for (const line of makePlan(profile, '2026-12').lines) {
+    const ids = new Set([...store.memories.map((m) => m.id), 'what-if-hold', 'what-if-extra', 'what-if-goals']);
+    for (const line of (await planFor(profile, '2026-12')).lines) {
       for (const s of line.sources) expect(ids.has(s)).toBe(true);
       if (line.area !== 'buffer') expect(line.sources.length).toBeGreaterThan(0);
     }
@@ -64,9 +72,9 @@ describe('plan', () => {
 
   it('adds school fees only in term months and flags bills due before payday', async () => {
     const { profile } = await seeded();
-    const jan = makePlan(profile, '2027-01');
+    const jan = await planFor(profile, '2027-01');
     expect(jan.lines.find((l) => l.name === 'School fees')?.wanted).toBe(250_000);
-    expect(makePlan(profile, '2027-02').lines.find((l) => l.name === 'School fees')).toBeUndefined();
+    expect((await planFor(profile, '2027-02')).lines.find((l) => l.name === 'School fees')).toBeUndefined();
     expect(jan.lines.find((l) => l.name === 'Electricity')?.why).toMatch(/before the first payday/);
   });
 
@@ -76,16 +84,16 @@ describe('plan', () => {
       { kind: 'income', value: { who: 'Ada', amount: 600_000, day: 28, kind: 'fixed' } },
       { kind: 'event', value: { what: 'Ada started a new job', month: '2027-01' } },
     ]);
-    const diff = compare(makePlan(before, '2026-12'), makePlan(after, '2026-12'));
+    const diff = compare(await planFor(before, '2026-11'), await planFor(after, '2026-11'));
     expect(diff.length).toBeGreaterThan(0);
-    const fair = makePlan(after, '2026-12').lines.find((l) => l.name === 'FairMoney extra repayment');
+    const fair = (await planFor(after, '2026-11')).lines.find((l) => l.name === 'FairMoney extra repayment');
     expect(fair?.amount).toBeGreaterThan(0);
     expect(after.events).toHaveLength(1);
   });
 
   it('reports a shortfall instead of inventing money', async () => {
     const { profile } = await seeded([{ kind: 'income', value: { who: 'Ada', amount: 150_000, day: 25, kind: 'fixed' } }]);
-    const plan = makePlan(profile, '2027-01');
+    const plan = await planFor(profile, '2027-01');
     expect(plan.shortfall).toBeGreaterThan(0);
     expect(plan.notes[0]).toMatch(/^Short by ₦/);
     expect(plan.notes.join(' ')).toMatch(/To close the ₦[\d,]+ gap/);

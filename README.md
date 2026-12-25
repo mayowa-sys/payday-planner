@@ -9,11 +9,11 @@ An entry for YugabyteDB's **ContextCon** hackathon, theme 05 (Financial Planning
 | Brief asks for | Where |
 |---|---|
 | Remember the person | Facts are stored as Meko memories with structured metadata. Each session starts with `context_search`, and the planner answers from memory before anything new is said. |
-| Specialists sharing one context | Bills, debt and savings agents each write the facts they own to one Meko datapack (`memory_add` with their own `agent_id`) and leave notes on what they pushed for. Every agent plans from that same memory. |
-| Adapt to a life event | Session 3: a new job (more pay, a later payday) and a baby on the way. Newer memories replace older ones by key, the old ones stay in Meko as history, and the plan changes. |
-| Explain with traces | Every plan line lists the memory IDs behind it. Each turn is logged with `conversation_add_message` (plan + reasoning), and the month's plan is stored with `artifact_put`. Click **why?** on any line. |
+| Specialists sharing one context | Bills, debt and savings agents each write the facts they own to one Meko datapack (`memory_add` with their own `agent_id`). They then plan each month through notes in that same memory, and each one reads the notes before it writes its own. In December the bills agent finds the school's instalment rule and asks for ₦222,500 to be held for January; the debt agent reads that and stops an extra loan payment; the savings agent reads it and lowers the rent top-up. A test hides the bills agent's note, and the plan changes. |
+| Adapt to a life event | Session 3: a new job (more pay, a later payday) and a baby on the way. The new pay completes the rent, but it lands two days after the food shopping, so the plan moves the shopping and says why. Newer memories replace older ones by key, and the old ones stay in Meko as history. |
+| Explain with traces | Every plan line lists the memory IDs behind it, and **why?** shows the trail: the paper, each specialist's note, the decision. Each turn is logged with `conversation_add_message` (plan + reasoning), and the month's plan is stored with `artifact_put`. Click **why?** on any line. |
 | What-if planner | Re-plans with a hypothetical fact without remembering it ("What if Tunde gets no design work?"). |
-| The family's own papers | The tenancy agreement, both loan agreements and the school fees schedule (synthetic, in `knowledge/`) are uploaded to the datapack's knowledge base (`knowledgebase_upload_document`, then `knowledgebase_document_status` until indexed). Each is filed by the specialist that owns it, and Meko skips files it already has. **why?** quotes what they say about deadlines and penalties (`knowledgebase_search`), e.g. rent's ₦90,000 late charge after 15 March. |
+| The family's own papers | The tenancy agreement, both loan agreements and the school fees schedule (synthetic, in `knowledge/`) are uploaded to the datapack's knowledge base (`knowledgebase_upload_document`, then `knowledgebase_document_status` until indexed). Each is filed by the specialist that owns it, and Meko skips files it already has. They change the plan: December only works because the school's paper allows two halves. **why?** also quotes what they say about deadlines and penalties (`knowledgebase_search`), e.g. rent's ₦90,000 late charge after 15 March. |
 | Finding gaps | The memory panel can open Meko's self-learning report (`selflearning_status`), which lists the questions recent searches answered poorly. We haven't shown the score improving: a question about how it is worked out is open as [yugabyte/meko#588](https://github.com/yugabyte/meko/issues/588). |
 | One household per visitor | Each visitor gets an id nobody can guess, kept in the page's address (`#h=…`). Every memory carries it. The server holds nothing Meko doesn't, so when the free host stops it, the next visit rebuilds the months and their plans from memory. **Start over** makes a new household and deletes nothing. |
 | Memory carries over 3+ sessions | Closing a month writes the new savings and loan balances back to memory, so the next session starts from them. It assumes the family paid what the plan said; nobody confirms each payment. Closing is safe to repeat: if Meko fails halfway, trying again gives the same balances. The month's summary is promoted (`memory_promote`) into the datapack's knowledge as household history. |
@@ -37,7 +37,16 @@ No numbers are claimed here yet. The ones measured on 18 December were for an ea
 
 ## Numbers come from code, not the model
 
-The model has one job: turning what the family says into JSON facts. Every fact is checked in code (ranges, dates, months) before it's stored, and anything that fails is dropped and counted. The coordinator funds the month in plain TypeScript in this order: essential bills, loan minimums, must-have goals, the cash buffer, extra repayments on expensive loans, "want" goals, then optional bills. When money runs short, it says by how much and lists the real ways to close the gap, with amounts.
+The model has one job: turning what the family says into JSON facts. Every fact is checked in code (ranges, dates, months) before it's stored, and anything that fails is dropped and counted. The coordinator funds the month in plain TypeScript in this order: essential bills, loan minimums, what next month needs before its pay arrives, goals due by then, the cash buffer, other must-have goals, extra repayments on expensive loans, "want" goals, then optional bills.
+
+It also walks the account day by day, so no bill is planned before the money for it has arrived:
+
+- Money due before next month's pay is held back this month. What's kept carries over, so the buffer is set aside once.
+- If a month is still short, the plan says by how much, on which date, and which pay ends it.
+- A bill moves only if the family said its day can move, and the plan shows the old and new dates.
+- If a family paper allows equal instalments and that makes the month work, the plan suggests asking for them. It pays in parts only after the family says the other side agreed.
+
+`tests/cash-timing.test.ts` checks the demo's figures against sums worked out by hand, and the same rules on 1,200 random months.
 
 ## Run it
 
@@ -72,7 +81,8 @@ Checked against Meko Cloud in December 2026:
 
 - `src/meko.ts`: `ContextStore`. `MekoStore` talks to Meko's MCP endpoint (JSON-RPC over streamable HTTP); `MemoryStore` is the stand-in.
 - `src/profile.ts`: facts ⇄ memories, and rebuilding the household from them (newest per key wins).
-- `src/plan.ts`: the specialists, the coordinator, gap suggestions, what-if comparison.
+- `src/plan.ts`: what's due when, the coordinator, day-by-day balance, what-if comparison.
+- `src/team.ts`, `src/notes.ts`: the specialists, and the notes they leave each other.
 - `src/planner.ts`: sessions, extraction, memory ownership and sharing, traces, month close, rebuilding months from memory.
 - `src/visit.ts`: one visitor's household. `src/household-id.ts`: its id. `src/limits.ts`: daily limits, because Meko's free allowance is one-time.
 - `src/story.ts`, `src/household.ts`: the three-session demo.

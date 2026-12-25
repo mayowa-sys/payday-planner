@@ -1,10 +1,12 @@
 // The demo: three sessions with the Okafors, a month apart.
 //
-// 1. December: the planner meets the family and funds rent on schedule.
-// 2. January: school fees eat the rent top-up; they drop the gym and ask to
-//    put rent first, and the planner shows what else could close the gap.
-// 3. February: Ada starts a new job and a baby is on the way; the new pay
-//    catches rent up, and every recommendation traces to its memories.
+// 1. December: the planner meets the family and sees that January's school fee
+//    falls due before January's pay. The school's own paper allows two halves,
+//    so it holds back what January needs and says to write to the school now.
+// 2. January: the school agreed, and the money held in December covers the bills.
+//    They drop the gym and ask to put rent first, and learn neither moves money.
+// 3. February: Ada starts a new job and a baby is on the way. The new pay
+//    completes the rent, but lands later, so the food shopping has to move.
 //
 // Facts are given here so the demo runs without a model; with a model key the
 // planner extracts the same facts from the words alone.
@@ -37,7 +39,7 @@ export const STORY: StorySession[] = [
     title: 'December: meeting the Okafors',
     opener: 'Hi, we want help planning our money around payday.',
     turns: [{ said: FIRST_SESSION.map((f) => f.said).join('. '), facts: FIRST_SESSION }],
-    why: 'Rent',
+    why: 'FairMoney extra repayment',
   },
   {
     number: 2,
@@ -46,8 +48,9 @@ export const STORY: StorySession[] = [
     opener: 'It is January. What do you remember about our rent and loans?',
     turns: [
       {
-        said: "We've cancelled Ada's FitHub membership for now. Please put rent first, it's the one thing we can't miss.",
+        said: "The school agreed: half on the 8th, half on the 22nd. We've cancelled Ada's FitHub membership for now. And please put rent first, it's the one thing we can't miss.",
         facts: [
+          { kind: 'bill', value: { name: 'School fees', amount: 250_000, day: 8, months: [1, 4, 9], essential: true, split: { month: '2027-01', days: [8, 22] } } },
           { kind: 'ended', value: { key: 'bill:fithub-gym' } },
           { kind: 'preferences', value: { putFirst: ['Rent'] } },
         ],
