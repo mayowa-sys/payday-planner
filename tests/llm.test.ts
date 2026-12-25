@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { llmFromEnv } from '../src/config.js';
-import { OpenAiCompatibleLlm } from '../src/llm.js';
+import { checkFact, OpenAiCompatibleLlm } from '../src/llm.js';
 
 function fakeFetch(statuses: number[]) {
   const bodies: Record<string, unknown>[] = [];
@@ -12,6 +12,24 @@ function fakeFetch(statuses: number[]) {
   }) as unknown as typeof fetch;
   return { impl, bodies };
 }
+
+describe('facts about when money moves', () => {
+  const fees = { name: 'School fees', amount: 250_000, day: 8, months: [1], essential: true };
+
+  it('keeps a day that can move, agreed parts and what is in the account', () => {
+    expect(checkFact({ kind: 'bill', value: { ...fees, movable: true } })).toMatchObject({ value: { movable: true } });
+    expect(checkFact({ kind: 'bill', value: { ...fees, split: { month: '2027-01', days: [22, 8] } } })).toMatchObject({ value: { split: { month: '2027-01', days: [8, 22] } } });
+    expect(checkFact({ kind: 'cash', value: { amount: 40_000, month: '2027-01' } })).toMatchObject({ value: { amount: 40_000 } });
+  });
+
+  it('never takes a guess for permission, and drops parts that make no sense', () => {
+    for (const movable of ['yes', 1, null, false]) expect(checkFact({ kind: 'bill', value: { ...fees, movable } })).not.toHaveProperty('value.movable');
+    for (const split of [{ month: '2027-01', days: [8] }, { month: '2027-01', days: [8, 8] }, { month: '2027-01', days: [8, 40] }, { month: 'January', days: [8, 22] }, 'halves']) {
+      expect(checkFact({ kind: 'bill', value: { ...fees, split } })).toBeNull();
+    }
+    expect(checkFact({ kind: 'cash', value: { amount: -5, month: '2027-01' } })).toBeNull();
+  });
+});
 
 describe('OpenAiCompatibleLlm', () => {
   it('waits and retries when the model is rate-limited, and reports the model that answered', async () => {
