@@ -175,7 +175,7 @@ function replyCard(r) {
   else if (hold && hold.amount < hold.wanted) head = `${only}'s bills are covered, but ${next} will start ${naira(hold.wanted - hold.amount)} short.`;
   else { bad = false; head = `${only}'s bills are covered${due.length ? ` and ${due.map((l) => l.name).join(' and ')} is fully saved` : ''}.${hold ? ` ${naira(hold.amount)} is held for ${next}.` : ''}`; }
   let html = `<div class="headline ${bad ? 'bad' : ''}">${esc(head)}</div>
-    <div class="figures">${plan.opening ? `${naira(plan.opening)} in the account · ` : ''}${naira(plan.cashIn)} counted in${plan.low ? ` · lowest point ${naira(plan.low.amount)} on ${dayMonth(plan.low.date)}` : ''}${plan.leftover ? ` · ${naira(plan.leftover)} left unplanned` : ''}</div>`;
+    <div class="figures">${plan.opening ? `${naira(plan.opening)} ${plan.assumed ? 'assumed ' : ''}in the account · ` : ''}${naira(plan.cashIn)} counted in${plan.low ? ` · lowest point ${naira(plan.low.amount)} on ${dayMonth(plan.low.date)}` : ''}${plan.leftover ? ` · ${naira(plan.leftover)} left unplanned` : ''}</div>`;
   for (const s of r.stored) learn(s.fact);
   if (r.stored.length) {
     const groups = {};
@@ -325,7 +325,7 @@ async function tell(said) {
 function renderPlan(plan) {
   $('trace').innerHTML = ''; $('planErr').textContent = '';
   if (!plan) { $('planTitle').textContent = "This month's plan"; $('plan').innerHTML = '<p class="empty">No plan yet.</p>'; return; }
-  $('planTitle').textContent = `${monthName(plan.month)}: ${plan.opening ? `${naira(plan.opening)} in the account, ` : ''}${naira(plan.cashIn)} counted in`;
+  $('planTitle').textContent = `${monthName(plan.month)}: ${plan.opening ? `${naira(plan.opening)} ${plan.assumed ? 'assumed ' : ''}in the account, ` : ''}${naira(plan.cashIn)} counted in`;
   // Payments by day, then what stays in the account.
   const keeps = (l) => l.kind === 'hold' || l.kind === 'buffer';
   const must = (l) => !['extraDebt', 'wantGoal', 'optionalBill'].includes(l.kind);

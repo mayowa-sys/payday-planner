@@ -20,9 +20,9 @@ export interface HoldNote {
   amount: Naira;
   day: number;
   forMonth: string;
-  /** The amount counts on this bill being paid in parts. `whole` is what happens otherwise. */
+  /** The amount counts on this bill being paid in parts. Otherwise the account goes down to `whole.left` on `whole.day`; below zero, it is short. */
   split?: Split;
-  whole?: { amount: Naira; short: Naira; day: number };
+  whole?: { amount: Naira; left: Naira; day: number };
   /** Bills whose day can move that come before next month's pay, and what covering them would add. */
   late?: { names: string[]; day: number; payday: number; more: Naira };
   /** Parts that would keep this month above zero, when a bill comes before the money for it. */

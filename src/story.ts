@@ -1,12 +1,14 @@
 // The demo: three sessions with the Okafors, a month apart.
 //
 // 1. December: the planner meets the family and sees that January's school fee
-//    falls due before January's pay. The school's own paper allows two halves,
-//    so it holds back what January needs and says to write to the school now.
+//    falls due before January's pay. Paid whole, it would leave 7.5k, and they
+//    never want less than 25k. The school's own paper allows two halves, so the
+//    plan holds back what January then needs and says to write to the school now.
 // 2. January: the school agreed, and the money held in December covers the bills.
 //    They drop the gym and ask to put rent first, and learn neither moves money.
 // 3. February: Ada starts a new job and a baby is on the way. The new pay
-//    completes the rent, but lands later, so the food shopping has to move.
+//    completes the rent and starts the baby fund, but lands later, so the food
+//    shopping has to move.
 //
 // Facts are given here so the demo runs without a model; with a model key the
 // planner extracts the same facts from the words alone.

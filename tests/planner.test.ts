@@ -31,7 +31,7 @@ describe('three sessions', () => {
     const { plans } = await runStory(2);
     const recalled = plans[1]!.opener.memory.map((m) => m.text).join('\n');
     expect(recalled).toMatch(/Rent/);
-    expect(recalled).toMatch(/₦1,210,000 saved/); // December's top-up was written back at month close
+    expect(recalled).toMatch(/₦1,272,500 saved/); // December's top-up was written back at month close
   });
 
   it('writes facts as the owning specialist, with notes and promoted history', async () => {

@@ -41,7 +41,7 @@ describe('the reasoning behind a line', () => {
   it("is read back from Meko's conversation", async () => {
     const { meko, planner, session, plan } = await december();
     const why = await planner.explain(plan, 'Rent', session);
-    expect(why!.log).toMatchObject({ found: true, text: expect.stringMatching(/^₦10,000 of ₦200,000\. ₦600,000 still needed by March 2027/) });
+    expect(why!.log).toMatchObject({ found: true, text: expect.stringMatching(/^₦72,500 of ₦200,000\. ₦600,000 still needed by March 2027/) });
     expect(meko.calls.filter((c) => c.name === 'conversation_get').at(-1)!.args).toMatchObject({ agent_id: 'coordinator', conversation_id: session.conversationId, include_messages: true });
 
     // Change what Meko holds, and the answer changes with it.
@@ -54,13 +54,13 @@ describe('the reasoning behind a line', () => {
     const { store, planner, session, plan } = await december();
     const later = new Planner(store, HOUSEHOLD, null, undefined, planner.run);
     const again = await later.startSession(session.number, session.month, session.title);
-    expect((await later.explain(plan, 'Rent', again))!.log).toMatchObject({ found: true, text: expect.stringMatching(/^₦10,000 of ₦200,000/) });
+    expect((await later.explain(plan, 'Rent', again))!.log).toMatchObject({ found: true, text: expect.stringMatching(/^₦72,500 of ₦200,000/) });
   });
 
   it("says so when Meko's log doesn't show it yet, and never shows an older decision instead", async () => {
     const { meko, planner, session, plan } = await december();
     const older = meko.store.conversations.get(session.conversationId)!.messages.at(-1)!;
-    older.reasoning = older.reasoning!.replace('Rent: ₦10,000 of', 'Rent: ₦60,000 of');
+    older.reasoning = older.reasoning!.replace('Rent: ₦72,500 of', 'Rent: ₦60,000 of');
     expect((await planner.explain(plan, 'Rent', session))!.log).toEqual({ found: false });
   });
 
@@ -88,7 +88,7 @@ describe("the family's own words", () => {
     await planner.closeMonth(first.session, first.plan);
     const second = await tell(planner, 1);
     const [rent] = (await planner.explain(second.plan, 'Rent', second.session))!.because;
-    expect(rent!.text).toMatch(/₦1,210,000 saved so far.*2026-12 closed/);
+    expect(rent!.text).toMatch(/₦1,272,500 saved so far.*2026-12 closed/);
     expect(rent!.words).toMatchObject({ month: '2026-12', memoryId: expect.stringMatching(/^mem_/) });
     expect(rent!.words!.said).toMatch(/rent/i);
     expect(rent!.words!.said).not.toMatch(/closed|₦/);

@@ -47,17 +47,18 @@ describe('plan', () => {
     const plan = await planFor(profile, '2026-11');
     expect(plan.cashIn).toBe(450_000 + 90_000);
     const by = (n: string) => plan.lines.find((l) => l.name === n);
-    // 540k in, less 222.5k essential bills and 60k minimums: 257.5k left. December's bills before
-    // pay take 62.5k, the buffer 25k and rent 600k / 4 = 150k, which leaves 20k for the loan.
+    // 62.5k assumed for the bills before pay + 540k in, less 222.5k essential bills and 60k minimums:
+    // 320k left. December's bills before pay take 62.5k, the buffer 25k and rent 600k / 4 = 150k.
+    // Of the 82.5k that leaves, 60k clears the costliest loan.
     expect(by("Held for December's bills")?.amount).toBe(62_500);
     expect(by('Rent')).toMatchObject({ wanted: 150_000, amount: 150_000 });
     expect(by('Cash buffer until payday')?.amount).toBe(25_000);
-    expect(by('FairMoney extra repayment')?.amount).toBe(20_000);
+    expect(by('FairMoney extra repayment')?.amount).toBe(60_000);
     expect(by('FairMoney minimum')?.amount).toBe(20_000);
     expect(by('Carbon minimum')?.amount).toBe(40_000);
     expect(plan.shortfall).toBe(0);
     const spent = plan.lines.reduce((s, l) => s + l.amount, 0);
-    expect(spent + plan.leftover).toBe(plan.cashIn);
+    expect(spent + plan.leftover).toBe(plan.opening + plan.cashIn);
     expect(by('FitHub gym')?.amount ?? 0).toBe(0);
   });
 
@@ -92,7 +93,7 @@ describe('plan', () => {
   });
 
   it('reports a shortfall instead of inventing money', async () => {
-    const { profile } = await seeded([{ kind: 'income', value: { who: 'Ada', amount: 150_000, day: 25, kind: 'fixed' } }]);
+    const { profile } = await seeded([{ kind: 'income', value: { who: 'Ada', amount: 150_000, day: 25, kind: 'fixed' } }, { kind: 'cash', value: { amount: 0, month: '2027-01' } }]);
     const plan = await planFor(profile, '2027-01');
     expect(plan.shortfall).toBeGreaterThan(0);
     expect(plan.notes[0]).toMatch(/^Short by ₦/);

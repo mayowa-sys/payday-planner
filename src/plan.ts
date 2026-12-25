@@ -37,15 +37,17 @@ export interface PlanLine {
 
 export interface Plan {
   month: string;
-  /** In the account when the month began: what last month kept back. */
+  /** In the account when the month began: what last month kept back, what the family said, or `assumed`. */
   opening: Naira;
+  /** Set when nobody has said what was there: the plan counts on exactly what falls due before the first pay, by `date`. */
+  assumed?: { amount: Naira; date: string };
   cashIn: Naira;
   /** How the income figure was reached, with sources. */
   income: { who: string; counted: Naira; amount: Naira; day: number; source: string; note?: string }[];
   lines: PlanLine[];
   /** Essential bills and minimum repayments the income could not cover. */
   shortfall: Naira;
-  /** The account's lowest point, once the planner knows what the month began with. */
+  /** The account's lowest point. Left out when nothing is known about what the month began with. */
   low?: { amount: Naira; date: string };
   /** The first day the account would run out, how far, and the pay that ends it. */
   short?: { amount: Naira; date: string; until?: string };
@@ -148,19 +150,34 @@ export function neededBeforePay(profile: Profile, month: string, trial?: { bill:
 
 export interface Budget {
   opening: Naira;
+  /** The family, or the month before, says what it was. */
   known: boolean;
+  /** The opening balance is a guess: what is due by `day`, before the first pay. */
+  assumed?: { amount: Naira; day: number };
   cashIn: Naira;
   buffer: Naira;
   /** Left after essential bills and loan minimums. */
   left: Naira;
 }
 
+/**
+ * Bills due before the first pay can only come out of money already in the account. When nobody
+ * has said what is there, the plan counts on exactly that much, and asks the family to check.
+ * A bill whose day can move is left out: it can wait for the pay.
+ */
+function assumedCash(profile: Profile, month: string): Budget['assumed'] {
+  const first = pay(profile, month)[0];
+  const early = first ? commitments(profile, month).filter((c) => !c.movable && c.day < first.day) : [];
+  return early.length ? { amount: early.reduce((s, c) => s + c.amount, 0), day: Math.max(...early.map((c) => c.day)) } : undefined;
+}
+
 export function budget(profile: Profile, month: string): Budget {
-  const known = profile.cash !== undefined && profile.cash.month <= month;
-  const opening = known ? profile.cash!.amount : 0;
+  const stated = profile.cash && profile.cash.month <= month ? profile.cash : undefined;
+  const assumed = stated ? undefined : assumedCash(profile, month);
+  const opening = (stated ?? assumed)?.amount ?? 0;
   const cashIn = pay(profile, month).reduce((s, i) => s + i.amount, 0);
   const committed = commitments(profile, month).reduce((s, c) => s + c.amount, 0);
-  return { opening, known, cashIn, buffer: profile.preferences.minBuffer, left: Math.max(0, opening + cashIn - committed) };
+  return { opening, known: stated !== undefined, ...(assumed && { assumed }), cashIn, buffer: profile.preferences.minBuffer, left: Math.max(0, opening + cashIn - committed) };
 }
 
 // --- Where the rest could go --------------------------------------------------
@@ -201,7 +218,7 @@ export function goalShares(profile: Profile, month: string): Ask[] {
 // --- The coordinator -----------------------------------------------------------
 
 export function makePlan(profile: Profile, month: string, team: Note[] = []): Plan {
-  const { opening, known, cashIn, buffer } = budget(profile, month);
+  const { opening, known, assumed, cashIn, buffer } = budget(profile, month);
   const next = nextMonth(month);
   const paydays = pay(profile, month);
   const lastPay = Math.max(...paydays.map((i) => i.day), 1);
@@ -210,11 +227,7 @@ export function makePlan(profile: Profile, month: string, team: Note[] = []): Pl
     return { who: i.who, amount: i.amount, counted, day: i.day, source: i.source, note: i.kind === 'variable' && i.amount > 0 ? `only ${Math.round(VARIABLE_INCOME_SHARE * 100)}% counted: it varies` : undefined };
   });
 
-  // Before anyone has said what is in the account, early bills rest on money already there.
-  const must = commitments(profile, month);
-  const early = known || !paydays.length ? { amount: 0, day: 0 } : lowest(0, [], must.filter((c) => c.day < paydays[0]!.day), 1, paydays[0]!.day - 1);
-  const start = opening + Math.max(0, -Math.min(0, early.amount));
-  const { placed, moved, unmoved } = place(start, paydays, must, buffer);
+  const { placed, moved, unmoved } = place(opening, paydays, commitments(profile, month), buffer);
 
   const lines: PlanLine[] = placed.map((c) => ({
     area: c.kind === 'minimum' ? 'debt' : 'bills',
@@ -229,7 +242,7 @@ export function makePlan(profile: Profile, month: string, team: Note[] = []): Pl
       c.kind === 'minimum' ? `Missing the ${c.of} minimum adds fees and hurts the credit record`
       : c.from !== undefined ? `${c.name} is essential. It moves from the ${ordinal(c.from)} to the ${ordinal(c.day)}, because the money for it isn't there until then`
       : c.name !== c.of ? `${c.of} is essential, and the family agreed to pay it in parts. This part is due on the ${ordinal(c.day)}`
-      : `${c.name} is essential${paydays.length && c.day < paydays[0]!.day ? `; it's due on the ${ordinal(c.day)}, before the first payday, so it's paid from what last month kept back` : ''}`,
+      : `${c.name} is essential${paydays.length && c.day < paydays[0]!.day ? `; it's due on the ${ordinal(c.day)}, before the first payday, so it's paid from what was in the account when the month began` : ''}`,
     sources: [c.source],
   }));
 
@@ -262,25 +275,30 @@ export function makePlan(profile: Profile, month: string, team: Note[] = []): Pl
   let shortfall = 0;
   for (const line of lines) {
     line.amount = Math.min(asked(line), Math.max(0, remaining));
-    if (line.kind === 'optionalBill' && lowest(start, paydays, out(lines)).amount < 0) line.amount = 0; // its day comes before the money does
+    if (line.kind === 'optionalBill' && lowest(opening, paydays, out(lines)).amount < 0) line.amount = 0; // its day comes before the money does
     remaining -= line.amount;
     if (line.kind === 'essentialBill' || line.kind === 'minimum') shortfall += line.wanted - line.amount;
   }
 
-  const low = lowest(start, paydays, out(lines));
-  const back = low.amount < 0 ? paydays.find((p) => p.day > low.day && lowest(start, paydays, out(lines), p.day).amount >= 0) : undefined;
+  const low = lowest(opening, paydays, out(lines));
+  const back = low.amount < 0 ? paydays.find((p) => p.day > low.day && lowest(opening, paydays, out(lines), p.day).amount >= 0) : undefined;
   const short = low.amount < 0 ? { amount: -low.amount, date: dateIn(month, low.day), ...(back && { until: dateIn(month, back.day) }) } : undefined;
 
   // --- What to tell the family ---
   const todo: string[] = [];
   const notes: string[] = [];
   const amountOf = (kind: Kind) => lines.find((l) => l.kind === kind)?.amount ?? 0;
+  if (assumed) {
+    const until = ordinal(paydays[0]!.day);
+    notes.push(`${naira(assumed.amount)} is due by ${dayAndMonth(month, assumed.day)}, before the first pay on the ${until}. Nobody has said what was in the account, so the plan assumes exactly ${naira(assumed.amount)} was there. ` +
+      `Please check${buffer > 0 ? `: that would leave ₦0 until the ${until}, below the ${naira(buffer)} you want to keep` : ''}.`);
+  }
   if (shortfall > 0) notes.push(`Short by ${naira(shortfall)} on essentials and minimum repayments this month.`);
   if (short) notes.push(`On ${dayAndMonth(month, low.day)} the account would be ${naira(short.amount)} short${back ? `, until ${back.who}'s pay lands on the ${ordinal(back.day)}` : ''}.`);
   if (short && hold?.data.now) todo.push(`Ask to pay ${offer(hold.data.now)} That would keep the account above zero this month.`);
   if (hold?.data.split) {
     const { split, whole } = hold.data;
-    todo.push(`Ask now to pay ${monthName(next)}'s ${offer(split)} Paid whole, the account would be ${naira(whole!.short)} short on ${dayAndMonth(next, whole!.day)}, even with everything left from ${monthName(month)} held back.`);
+    todo.push(`Ask now to pay ${monthName(next)}'s ${offer(split)} Paid whole, the account would be ${whole!.left < 0 ? `${naira(-whole!.left)} short` : `down to ${naira(whole!.left)}`} on ${dayAndMonth(next, whole!.day)}, even with everything left from ${monthName(month)} held back.${whole!.left < 0 ? '' : ` ${rule(profile.preferences)}`}`);
   } else if (hold && amountOf('hold') < hold.data.amount) {
     notes.push(`Even with everything left held back, the account would be ${naira(hold.data.amount - amountOf('hold'))} short on ${dayAndMonth(next, hold.data.day)}.`);
   }
@@ -294,8 +312,7 @@ export function makePlan(profile: Profile, month: string, team: Note[] = []): Pl
     const { names, more, day, payday } = hold.data.late;
     notes.push(`${monthName(next)}'s ${listed(names)} ${names.length > 1 ? 'are' : 'is'} usually paid on the ${ordinal(day)}, before pay on the ${ordinal(payday)}. The hold doesn't cover ${names.length > 1 ? 'them' : 'it'}: that would take ${naira(more)} more.`);
   }
-  if (early.amount < 0) notes.push(`${naira(-early.amount)} is due by ${dayAndMonth(month, early.day)}, before the first pay on the ${ordinal(paydays[0]!.day)}. Nobody has said what was in the account, so check that at least that much is there.`);
-  if (amountOf('buffer') < buffer) notes.push(`The cash buffer gets ${naira(amountOf('buffer'))} of the ${naira(buffer)} you asked to keep until payday.`);
+  if (amountOf('buffer') < buffer) notes.push(`The cash buffer gets ${naira(amountOf('buffer'))} of the ${naira(buffer)} you asked to keep until payday${hold && hold.data.amount > 0 && amountOf('hold') === hold.data.amount ? `, so the account would be down to ${naira(amountOf('buffer'))} on ${dayAndMonth(next, hold.data.day)}` : ''}.`);
   let gap = 0;
   for (const { goal, kind, left, share, months } of asks.filter((a) => a.kind !== 'wantGoal')) {
     const got = lines.find((l) => l.area === 'savings' && l.name === goal.name)!.amount;
@@ -311,7 +328,7 @@ export function makePlan(profile: Profile, month: string, team: Note[] = []): Pl
 
   // Keep a line of nothing when it matters: a must-have, the buffer, or a payment held back on purpose.
   const shown = lines.filter((l) => l.amount > 0 || (l.kind === 'extraDebt' && extra!.data.cut > 0) || !['extraDebt', 'wantGoal', 'optionalBill'].includes(l.kind));
-  return { month, opening, cashIn, income, lines: shown, shortfall, ...(known && { low: { amount: low.amount, date: dateIn(month, low.day) } }), ...(short && { short }), leftover: Math.max(0, remaining), todo, notes };
+  return { month, opening, ...(assumed && { assumed: { amount: assumed.amount, date: dateIn(month, assumed.day) } }), cashIn, income, lines: shown, shortfall, ...((known || assumed) && { low: { amount: low.amount, date: dateIn(month, low.day) } }), ...(short && { short }), leftover: Math.max(0, remaining), todo, notes };
 }
 
 /**
@@ -330,6 +347,12 @@ function place(start: Naira, paydays: Dated[], all: Commitment[], floor: Naira) 
   placed.sort((a, b) => order.get(a.name)! - order.get(b.name)!);
   const moved = placed.filter((c) => c.from !== undefined);
   return { placed, moved, unmoved: lowest(start, paydays, all, Math.min(...moved.map((c) => c.from!), 31)) };
+}
+
+/** The family's own rule about the buffer, in their words when they are short enough to quote. */
+function rule(p: Profile['preferences']): string {
+  if (p.bufferRule && p.bufferRule.length <= 100) return `Your rule: “${p.bufferRule.replace(/\.$/, '')}.”`;
+  return `${p.sources.length ? 'You asked to keep' : 'The plan keeps'} at least ${naira(p.minBuffer)} until payday.`;
 }
 
 const offer = (s: Split) => `${s.bill} in ${s.days.length} equal parts, on the ${listed(s.days.map(ordinal))}.${s.condition ? ` ${s.source.replace(/\s*\([^)]*\)$/, '')} says this is accepted if ${s.condition}.` : ''}`;
@@ -360,6 +383,7 @@ export function compare(before: Plan, after: Plan): { name: string; before: Nair
   return [...names]
     .map((name) => ({ name, before: get(before, name), after: get(after, name) }))
     .filter((d) => d.before !== d.after)
+    .concat(before.opening !== after.opening ? [{ name: 'In the account at the start', before: before.opening, after: after.opening }] : [])
     .concat(before.cashIn !== after.cashIn ? [{ name: 'Counted income', before: before.cashIn, after: after.cashIn }] : [])
     .concat(before.leftover !== after.leftover ? [{ name: 'Left unplanned', before: before.leftover, after: after.leftover }] : []);
 }

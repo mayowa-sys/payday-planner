@@ -18,7 +18,7 @@ import { EXTRACT_SYSTEM, type Llm, parseFacts } from './llm.js';
 import { type Note, notesFor } from './notes.js';
 import { type AgentId, compare, interestOn, makePlan, type Plan, type PlanLine } from './plan.js';
 import { type Board, confer, isAbout, type Papers, scratchBoard, sentences } from './team.js';
-import { buildProfile, describe, type FactValue, factKey, factMemory, naira, type Profile } from './profile.js';
+import { buildProfile, describe, type FactValue, factKey, factMemory, naira, type Profile, saidIn } from './profile.js';
 
 export const AGENTS: Record<AgentId, string> = {
   coordinator: 'Coordinator: merges the specialists and funds the month',
@@ -494,14 +494,14 @@ export class Planner {
     const written = new Set(working.filter((m) => m.metadata?.closes === plan.month).map((m) => m.metadata?.key));
     const stored = await this.rememberQuoted(
       session,
-      facts.filter((f) => !written.has(factKey(f))).map((fact) => ({ fact, said: `${plan.month} closed: payments made as planned` })),
+      facts.filter((f) => !written.has(factKey(f))).map((fact) => ({ fact, said: `${plan.month} closed: payments made as planned${fact.kind === 'cash' && plan.assumed ? `, counting the ${naira(plan.assumed.amount)} assumed at its start` : ''}` })),
       { closes: plan.month },
     );
     // The month itself becomes history: a summary promoted into the datapack's knowledge.
     const paid = plan.lines.filter((l) => l.amount > 0 && isPaid(l)).map((l) => `${l.name} ${naira(l.amount)}`).join(', ');
     const waiting = working.find((m) => m.metadata?.app === 'payday-planner-history' && m.metadata.month === plan.month);
     const summaryId = waiting?.id ?? await this.store.addMemory({
-      text: `${plan.month} closed for the ${this.household.replace(/-/g, ' ')}: ${naira(plan.cashIn)} counted in; paid ${paid}; ${naira(kept)} kept in the account.${plan.shortfall ? ` Short by ${naira(plan.shortfall)}.` : ''}`,
+      text: `${plan.month} closed for the ${this.household.replace(/-/g, ' ')}: ${plan.assumed ? `${naira(plan.assumed.amount)} assumed in the account and ` : ''}${naira(plan.cashIn)} counted in; paid ${paid}; ${naira(kept)} kept in the account.${plan.shortfall ? ` Short by ${naira(plan.shortfall)}.` : ''}`,
       agentId: 'coordinator',
       conversationId: session.conversationId,
       metadata: { app: 'payday-planner-history', month: plan.month, at: this.stamp(), run: this.run },
@@ -514,8 +514,7 @@ export class Planner {
   async whatIf(month: string, facts: FactValue[]) {
     const memories = during(await this.memories(), month);
     const extra = facts.map((fact, i) => {
-      const { text, metadata } = factMemory(fact, 'what-if');
-      return { id: `what-if-${i}`, text, agentId: ownerOf(fact), shared: true, metadata } satisfies Memory;
+      return { id: `what-if-${i}`, text: describe(fact), agentId: ownerOf(fact), shared: true, metadata: factMemory(fact, '').metadata } satisfies Memory;
     });
     const planFrom = (list: Memory[]) => confer(buildProfile(this.household, list), month, this.papers, scratchBoard()).then((r) => r.plan);
     const [before, after] = await Promise.all([planFrom(memories), planFrom([...memories, ...extra])]);
@@ -534,10 +533,8 @@ const logged = (l: PlanLine) => `${l.name}: ${naira(l.amount)} of ${naira(l.want
 function firstSaid(working: Memory[], now: Memory | undefined): Pick<Explanation['because'][number], 'words'> {
   if (now?.metadata?.closes === undefined) return {};
   const theirs = working.filter((m) => m.metadata?.key === now.metadata!.key && m.metadata?.closes === undefined && Number(m.metadata?.at) < Number(now.metadata!.at)).at(-1);
-  if (!theirs) return {};
-  const before = `${describe(theirs.metadata!.fact as FactValue)} (`; // see factMemory
-  if (!theirs.text.startsWith(before)) return {};
-  return { words: { memoryId: theirs.id, month: String(theirs.metadata!.month), said: theirs.text.slice(before.length, -1) } };
+  const said = theirs && saidIn(theirs);
+  return said ? { words: { memoryId: theirs.id, month: String(theirs.metadata!.month), said } } : {};
 }
 
 /** Money that leaves the account, as opposed to what is kept in it. */
@@ -568,7 +565,7 @@ function stripSource<T extends { source: string }>(x: T): Omit<T, 'source'> {
 export function summarise(plan: Plan, stored: Stored[]): string {
   const lines: string[] = [];
   if (stored.length) lines.push(`Noted: ${stored.map((s) => describe(s.fact)).join('; ')}.`);
-  lines.push(`For ${plan.month}: ${plan.opening ? `${naira(plan.opening)} in the account and ` : ''}${naira(plan.cashIn)} coming in.`);
+  lines.push(`For ${plan.month}: ${plan.opening ? `${naira(plan.opening)} ${plan.assumed ? 'assumed to be ' : ''}in the account and ` : ''}${naira(plan.cashIn)} coming in.`);
   for (const l of plan.lines.filter((x) => x.amount > 0)) {
     lines.push(`- ${l.date.slice(8)}: ${l.name}, ${naira(l.amount)}${l.amount < l.wanted ? ` of ${naira(l.wanted)}` : ''}`);
   }

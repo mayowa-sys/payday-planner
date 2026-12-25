@@ -44,7 +44,7 @@ export function scratchBoard(): Board {
 async function billsNote(profile: Profile, month: string, papers: Papers): Promise<Draft> {
   const next = nextMonth(month);
   const then = monthOn(profile);
-  const { left, buffer, opening, known } = budget(profile, month);
+  const { left, buffer, opening } = budget(profile, month);
   const whole = neededBeforePay(then, next);
   let need = whole;
   let split: Split | undefined;
@@ -55,18 +55,17 @@ async function billsNote(profile: Profile, month: string, papers: Papers): Promi
   }
   // The same question for this month, when a bill is due before the money for it.
   const paydays = pay(profile, month);
-  const now = known && lowest(opening, paydays, commitments(profile, month)).amount < 0
+  const now = lowest(opening, paydays, commitments(profile, month)).amount < 0
     ? await partsThatHelp(profile, month, papers, (days, bill) => lowest(opening, paydays, commitments(profile, month, { bill, days })).amount >= 0)
     : undefined;
 
   const [m, n] = [monthName(month), monthName(next)];
-  const missing = lowest(left, pay(then, next), commitments(then, next));
   const data: HoldNote = {
     topic: 'hold',
     amount: need.amount,
     day: need.day,
     forMonth: next,
-    ...(split && { split, whole: { amount: whole.amount, short: Math.max(0, -missing.amount), day: missing.day } }),
+    ...(split && { split, whole: { amount: whole.amount, left: left - whole.amount, day: whole.day } }),
     ...(need.late.length && { late: { names: need.late.map((c) => c.name), day: need.late[0]!.day, payday: pay(then, next).find((p) => p.day > need.late[0]!.day)!.day, more: need.onTime - need.amount } }),
     ...(now && { now }),
   };

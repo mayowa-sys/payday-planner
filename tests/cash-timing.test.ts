@@ -1,12 +1,13 @@
 // The plan must not pay a bill before the money for it has arrived, and the specialists must
 // really use each other's notes. Figures were worked out by hand first, in thousands of naira:
 //
-//   December  540 in - 282.5 bills and minimums                    = 257.5 left
-//   January   needs 30 + 12.5 + 20 + 250 before pay on the 15th     = 312.5, so 55 short on the 8th
+//   December  30 + 12.5 + 20 due before the first pay               = 62.5 assumed in the account
+//             62.5 + 540 - 282.5 bills and minimums                 = 320 left
+//   January   needs 30 + 12.5 + 20 + 250 before pay on the 15th     = 312.5, so 7.5 left on the 8th
 //             with halves on the 8th and 22nd: 312.5 - 90           = 222.5 to hold
-//             257.5 - 222.5 = 35                                    = 25 buffer + 10 rent
-//             247.5 + 540 - 532.5 - 62.5 for February - 25          = 167.5 rent
-//   February  87.5 + 690 - 282.5 = 495, less 422.5 rent             = 72.5: 62.5 for March + 10 buffer
+//             320 - 222.5 - 25 buffer                               = 72.5 rent, and 247.5 kept
+//             247.5 + 540 - 532.5 - 62.5 for February - 25          = 167.5 rent, and 87.5 kept
+//   February  87.5 + 690 - 282.5 - 62.5 for March - 360 rent - 25   = 47.5 for baby things, 87.5 kept
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { HOUSEHOLD } from '../src/household.js';
@@ -61,20 +62,22 @@ function account(plan: Plan, opening: number) {
 describe('the money is there before each bill is', () => {
   it('in January and February, starting from what the month before left', async () => {
     const { plans } = await play(3);
-    const december = account(plans[0]!, 0);
+    const december = account(plans[0]!, 62_500);
     const january = account(plans[1]!, december.end);
     const february = account(plans[2]!, january.end);
     expect(january.low.amount).toBeGreaterThanOrEqual(25_000); // the buffer is never touched
     expect(february.low.amount).toBeGreaterThanOrEqual(25_000);
-    expect([december.end, january.end, february.end]).toEqual([247_500, 87_500, 72_500]);
+    expect([december.end, january.end, february.end]).toEqual([247_500, 87_500, 87_500]);
+    expect([january.low, february.low]).toEqual([{ amount: 25_000, day: 22 }, { amount: 25_000, day: 5 }]);
   });
 
   it('with the figures worked out by hand', async () => {
     const { plans: [december, january, february] } = await play(3);
-    expect(amounts(december!)).toMatchObject({ "Held for January's bills": 222_500, 'Cash buffer until payday': 25_000, Rent: 10_000, 'FairMoney extra repayment': 0 });
+    expect(amounts(december!)).toMatchObject({ "Held for January's bills": 222_500, 'Cash buffer until payday': 25_000, Rent: 72_500, 'FairMoney extra repayment': 0 });
     expect(amounts(january!)).toMatchObject({ 'School fees (1 of 2)': 125_000, 'School fees (2 of 2)': 125_000, "Held for February's bills": 62_500, 'Cash buffer until payday': 25_000, Rent: 167_500 });
-    expect(amounts(february!)).toMatchObject({ Rent: 422_500, "Held for March's bills": 62_500, 'Cash buffer until payday': 10_000, 'Baby things': 0 });
-    expect([december!.opening, january!.opening, february!.opening]).toEqual([0, 247_500, 87_500]);
+    expect(amounts(february!)).toMatchObject({ Rent: 360_000, "Held for March's bills": 62_500, 'Cash buffer until payday': 25_000, 'Baby things': 47_500 });
+    expect(line(february!, 'Rent')!.wanted).toBe(360_000); // the rent is complete
+    expect([december!.opening, january!.opening, february!.opening]).toEqual([62_500, 247_500, 87_500]);
     for (const p of [december!, january!, february!]) {
       expect(p.lines.reduce((s, l) => s + l.amount, 0) + p.leftover).toBe(p.opening + p.cashIn);
     }
@@ -87,9 +90,38 @@ describe('the money is there before each bill is', () => {
     expect(247_500 + 540_000 - paid - 62_500).toBe(25_000);
   });
 
-  it('says what December counts on when it does not know the balance', async () => {
-    const { plans } = await play(1);
-    expect(plans[0]!.notes.join('\n')).toMatch(/₦62,500 is due by 5 December, before the first pay on the 15th/);
+  it('assumes what the early bills need when nobody has said, counts it, and says it is an assumption', async () => {
+    const { store, plans, planner, session } = await play(1);
+    const december = plans[0]!;
+    expect(december.assumed).toEqual({ amount: 62_500, date: '2026-12-05' });
+    expect(december.low).toEqual({ amount: 0, date: '2026-12-05' });
+    expect(december.notes[0]).toBe('₦62,500 is due by 5 December, before the first pay on the 15th. Nobody has said what was in the account, so the plan assumes exactly ₦62,500 was there. Please check: that would leave ₦0 until the 15th, below the ₦25,000 you want to keep.');
+    await planner.closeMonth(session, december);
+    const closed = store.memories.map((m) => m.text);
+    expect(closed.find((t) => t.startsWith('₦247,500 in the account at the start of January 2027'))).toMatch(/counting the ₦62,500 assumed/);
+    expect(closed.find((t) => t.startsWith('2026-12 closed'))).toMatch(/₦62,500 assumed in the account and ₦540,000 counted in; paid .*; ₦247,500 kept/);
+  });
+
+  it('a stated balance wins, and stating the assumed one changes no amount', async () => {
+    const { planner, session, plans } = await play(1);
+    const say = async (amount: number) => (await planner.tell(session, 'What is in the account', [{ kind: 'cash', value: { amount, month: '2026-12' } }])).plan;
+    const same = await say(62_500);
+    expect(amounts(same)).toEqual(amounts(plans[0]!));
+    expect(same.assumed).toBeUndefined();
+    expect(same.notes.join('\n')).not.toMatch(/assumes/);
+    expect(line(await say(70_000), 'Rent')!.amount).toBe(80_000);
+    // With 100 there, December can hold the whole fee and the buffer, so nobody has to ask the school.
+    expect(await say(100_000)).toMatchObject({ todo: [], opening: 100_000 });
+  });
+
+  it('assumes nothing when no bill comes before the first pay', async () => {
+    const planner = new Planner(new MemoryStore(), HOUSEHOLD);
+    const { plan } = await planner.tell(await planner.startSession(1, '2026-12', 'x'), 'x', [
+      { kind: 'income', value: { who: 'Ada', amount: 100_000, day: 5, kind: 'fixed' } },
+      { kind: 'bill', value: { name: 'Water', amount: 30_000, day: 10, months: [], essential: true } },
+    ]);
+    expect([plan.opening, plan.assumed]).toEqual([0, undefined]);
+    expect(plan.notes.join('\n')).not.toMatch(/assumes/);
   });
 
   it('uses the balance once the family gives it', async () => {
@@ -104,8 +136,18 @@ describe('for any household', () => {
   /** A small seeded generator, so a failure can be repeated. */
   const random = (seed: number) => () => ((seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648) / 2_147_483_648);
 
-  it('a month whose needs were held back is never short, and no naira goes missing', async () => {
-    let held = 0, short = 0, moved = 0;
+  /** What must be there before the first pay, worked out here: bills and minimums whose day is fixed. */
+  function dueBeforePay(p: Profile, month: string) {
+    const last = new Date(Number(month.slice(0, 4)), Number(month.slice(5)), 0).getDate();
+    const first = Math.min(...p.incomes.filter((i) => i.kind === 'fixed' || i.amount * 0.6 >= 1).map((i) => Math.min(i.day, last)));
+    const bills = p.bills.filter((b) => b.essential && !b.movable && (!b.months.length || b.months.includes(Number(month.slice(5)))));
+    const due = [...bills, ...p.debts.map((d) => ({ day: d.day, amount: Math.min(d.minPayment, d.balance) }))];
+    return due.filter((x) => Math.min(x.day, last) < first).reduce((s, x) => s + x.amount, 0);
+  }
+  const figure = (text: string) => Number(text.replace(/\D/g, ''));
+
+  it('a month whose needs were held back is never short, no naira goes missing, and the messages match the sums', async () => {
+    let held = 0, short = 0, moved = 0, assumed = 0;
     for (let seed = 1; seed <= 400; seed++) {
       const r = random(seed);
       const n = (max: number, step = 1_000) => Math.floor(r() * (max / step)) * step;
@@ -120,7 +162,7 @@ describe('for any household', () => {
         goals: some(3, (i) => ({ name: `Goal ${i}`, target: 50_000 + n(600_000), saved: 0, by: `2027-0${1 + Math.floor(r() * 9)}`, priority: r() < 0.5 ? ('must' as const) : ('want' as const), source })),
         preferences: { minBuffer: n(40_000, 5_000), putFirst: [], sources: [] },
         events: [],
-        cash: { amount: n(300_000), month: '2027-01', source },
+        ...(seed % 2 && { cash: { amount: n(300_000), month: '2027-01', source } }), // half the families never say
       };
       profile.debts = profile.debts.filter((d) => d.balance > 0);
       let covered = false;
@@ -132,6 +174,19 @@ describe('for any household', () => {
         // The plan never hides a day the account runs out.
         expect(plan.short?.amount ?? 0, label).toBe(Math.max(0, -low.amount));
         if (covered) expect(plan.short, label).toBeUndefined();
+        // Opening + income - everything paid is what is kept, and the next month starts from it.
+        const kept = plan.lines.filter((l) => l.kind === 'hold' || l.kind === 'buffer').reduce((s, l) => s + l.amount, 0) + plan.leftover;
+        expect(end, label).toBe(kept);
+        // Money the family is asked to have in the account is money the plan counts, and the other way round.
+        const asked = plan.notes.map((x) => /^(₦[\d,]+) is due by .* assumes exactly (₦[\d,]+) was there/.exec(x)).find(Boolean);
+        const needed = profile.cash ? 0 : dueBeforePay(profile, month);
+        expect(plan.opening, label).toBe(profile.cash?.amount ?? needed);
+        expect([asked ? figure(asked[1]!) : 0, asked ? figure(asked[2]!) : 0, plan.assumed?.amount ?? 0], label).toEqual([needed, needed, needed]);
+        if (needed) assumed++;
+        // What the messages say about the lowest day is what the sums give.
+        if (plan.low) expect([plan.low.amount, Number(plan.low.date.slice(8))], label).toEqual([low.amount, low.day]);
+        const said = plan.notes.map((x) => /^On (\d+) \w+ the account would be (₦[\d,]+) short/.exec(x)).find(Boolean);
+        expect(said ? [figure(said[2]!), Number(said[1])] : null, label).toEqual(low.amount < 0 ? [-low.amount, low.day] : null);
         for (const l of plan.lines) if (l.movedFrom) expect(profile.bills.find((b) => b.name === l.name)?.movable, label).toBe(true);
         const hold = plan.lines.find((l) => l.kind === 'hold');
         covered = plan.shortfall === 0 && !plan.short && (!hold || hold.amount === hold.wanted);
@@ -141,24 +196,37 @@ describe('for any household', () => {
         profile = { ...monthOn(profile), cash: { amount: end, month: nextMonth(month), source } };
       }
     }
-    expect(Math.min(held, short, moved)).toBeGreaterThan(50); // the check met all three cases often
+    expect(Math.min(held, short, moved, assumed)).toBeGreaterThan(50); // the check met all four cases often
   });
 });
 
 describe('the papers change the plan', () => {
-  it("offers the school's halves, and says how short January is without them", async () => {
+  it("offers the school's halves, and says how paying whole would break the family's rule", async () => {
     const { plans } = await play(1);
-    const todo = plans[0]!.todo.join('\n');
-    expect(todo).toMatch(/School fees in 2 equal parts, on the 8th and 22nd/);
-    expect(todo).toMatch(/requested in writing before the term starts/);
-    expect(todo).toMatch(/₦55,000 short on 8 January/);
+    expect(plans[0]!.todo).toEqual([
+      "Ask now to pay January's School fees in 2 equal parts, on the 8th and 22nd. Bright Steps School: fees schedule 2026/2027 says this is accepted if requested in writing before the term starts. " +
+        'Paid whole, the account would be down to ₦7,500 on 8 January, even with everything left from December held back. Your rule: “Never let the account drop below 25k before payday.”',
+    ]);
   });
 
-  it('without the school paper there is no offer, only the shortage and its date', async () => {
+  it('says "short" only when paying whole would really go below zero', async () => {
+    const { planner, session } = await play(1);
+    // 50 less from Ada: 270 left, and January needs 312.5 with the fee paid whole.
+    const { plan } = await planner.tell(session, 'x', [{ kind: 'income', value: { who: 'Ada', amount: 400_000, day: 25, kind: 'fixed' } }]);
+    expect(plan.todo.join('\n')).toMatch(/Paid whole, the account would be ₦42,500 short on 8 January, even with everything left from December held back\.$/);
+  });
+
+  it('quotes no rule the family never gave', async () => {
+    const { plans } = await play(1, { drop: (f) => f.kind === 'preferences' });
+    expect(plans[0]!.todo.join('\n')).toMatch(/down to ₦7,500 on 8 January.* The plan keeps at least ₦20,000 until payday\.$/);
+  });
+
+  it('without the school paper there is no offer, only how low the account goes and when', async () => {
     const { plans } = await play(1, { papers: PAPERS.filter((p) => !p.filename.startsWith('school')) });
     expect(plans[0]!.todo).toEqual([]);
-    expect(line(plans[0]!, 'Held for')).toMatchObject({ wanted: 312_500, amount: 257_500 });
-    expect(plans[0]!.notes.join('\n')).toMatch(/₦55,000 short on 8 January/);
+    expect(line(plans[0]!, 'Held for')).toMatchObject({ wanted: 312_500, amount: 312_500 });
+    expect(plans[0]!.notes.join('\n')).toMatch(/The cash buffer gets ₦7,500 of the ₦25,000 you asked to keep until payday, so the account would be down to ₦7,500 on 8 January\./);
+    expect(plans[0]!.notes.join('\n')).not.toMatch(/short on/);
   });
 
   it('a paper with other dates gives another plan', async () => {
@@ -227,8 +295,8 @@ describe("the specialists use each other's notes", () => {
   it("without the bills agent's note, the debt and savings agents spend January's money", async () => {
     const withNote = (await play(1)).plans[0]!;
     const without = (await play(1, { store: new Without('bills-agent') })).plans[0]!;
-    expect([line(withNote, 'FairMoney extra')?.amount, line(withNote, 'Rent')?.amount]).toEqual([0, 10_000]);
-    expect([line(without, 'FairMoney extra')?.amount, line(without, 'Rent')?.amount]).toEqual([32_500, 200_000]);
+    expect([line(withNote, 'FairMoney extra')?.amount, line(withNote, 'Rent')?.amount]).toEqual([0, 72_500]);
+    expect([line(without, 'FairMoney extra')?.amount, line(without, 'Rent')?.amount]).toEqual([60_000, 200_000]);
     expect(line(without, 'Held for')).toBeUndefined();
   });
 
@@ -255,7 +323,7 @@ describe("the specialists use each other's notes", () => {
     expect(why!.notes.map((n) => n.agent)).toEqual(['bills-agent', 'debt-agent']);
     expect(why!.notes[0]!.paper).toMatchObject({ source: expect.stringMatching(/fees schedule/), says: expect.stringMatching(/two instalments/) });
     expect(why!.documents[0]!.source).toMatch(/FairMoney/);
-    expect(why!.notes[1]!.text).toMatch(/₦32,500.*bills agent.*₦222,500/);
+    expect(why!.notes[1]!.text).toBe('Nothing extra for FairMoney in December. ₦60,000 was free for it, but the bills agent needs ₦222,500 held for January. Waiting costs about ₦6,000 in interest.');
   });
 
   it('the notes are written to Meko once, however often the month is planned', async () => {

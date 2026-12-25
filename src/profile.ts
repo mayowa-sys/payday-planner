@@ -89,7 +89,7 @@ export interface Profile {
   bills: (Bill & { source: string })[];
   debts: (Debt & { source: string })[];
   goals: (Goal & { source: string })[];
-  preferences: Preferences & { sources: string[] };
+  preferences: Preferences & { sources: string[]; /** What the family said about the buffer. */ bufferRule?: string };
   /** Unknown until the household says, or until the planner has closed a month. */
   cash?: Cash & { source: string };
   events: { what: string; month: string; source: string }[];
@@ -141,6 +141,7 @@ export function buildProfile(household: string, memories: Memory[]): Profile {
   const prefSources: string[] = [];
   let preferences: Preferences = { ...DEFAULT_PREFERENCES };
   let cash: Profile['cash'];
+  let bufferRule: string | undefined;
   for (const memory of memories) {
     const sourced = factOf(memory);
     if (!sourced) continue;
@@ -161,6 +162,7 @@ export function buildProfile(household: string, memories: Memory[]): Profile {
     if (fact.kind === 'preferences') {
       preferences = { ...preferences, ...fact.value };
       prefSources.push(sourced.memoryId);
+      if (fact.value.minBuffer !== undefined) bufferRule = saidIn(memory);
       continue;
     }
     ended.delete(sourced.key);
@@ -176,7 +178,7 @@ export function buildProfile(household: string, memories: Memory[]): Profile {
     bills: of('bill'),
     debts: of('debt').filter((d) => d.balance > 0),
     goals: of('goal'),
-    preferences: { ...preferences, sources: prefSources },
+    preferences: { ...preferences, sources: prefSources, ...(bufferRule && { bufferRule }) },
     ...(cash && { cash }),
     events,
   };
@@ -185,6 +187,12 @@ export function buildProfile(household: string, memories: Memory[]): Profile {
 /** The memory text and metadata for a fact: what agents write to Meko. */
 export function factMemory(fact: FactValue, said: string): { text: string; metadata: Record<string, unknown> } {
   return { text: `${describe(fact)} (${said})`, metadata: { app: 'payday-planner', key: factKey(fact), fact } };
+}
+
+/** The words a fact came from, out of its memory's text. */
+export function saidIn(memory: Memory): string | undefined {
+  const before = `${describe(memory.metadata!.fact as FactValue)} (`;
+  return memory.text.startsWith(before) ? memory.text.slice(before.length, -1) : undefined;
 }
 
 export const naira = (n: Naira) => `₦${Math.round(n).toLocaleString('en-NG')}`;

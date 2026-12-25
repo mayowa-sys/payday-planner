@@ -14,10 +14,10 @@ An entry for YugabyteDB's **ContextCon** hackathon, theme 05 (Financial Planning
 
 The host is free and sleeps when idle, so the first load can take up to a minute. After that:
 
-1. **December.** Open the first tab and send the suggested line. The planner stores 13 facts and plans the month. School fees fall due in January before January's pay, so it holds ₦222,500 back and says to ask the school for two halves.
+1. **December.** Open the first tab and send the suggested line. The planner stores 13 facts and plans the month. January's school fee falls due before January's pay, and paying it whole would break the family's rule of keeping ₦25,000. So the plan holds ₦222,500 back and says to ask the school for two halves.
 2. **Click why?** on *FairMoney extra repayment*, which gets ₦0. You see the trail: the school's paper, the bills agent's note, the debt agent reading it and stopping the payment, and the coordinator's reasoning read back from the log.
 3. **January.** Open the second tab. Before you say anything, it recalls the note December left, then the rent and both loans. Send the suggested line: the school agreed, and the bills are covered.
-4. **February.** Open the third tab and send the line. A new job completes the rent. The new pay lands two days late for the food shopping, so the plan moves the shopping and says so. **why?** on *Rent* quotes what the family first said in December.
+4. **February.** Open the third tab and send the line. A new job completes the rent and starts the baby fund. The new pay lands two days late for the food shopping, so the plan moves the shopping and says so. **why?** on *Rent* quotes what the family first said in December.
 5. **What if** Tunde gets no design work? The answer isn't remembered.
 6. **Reload the page.** Your household comes back. The server keeps nothing that Meko doesn't have, so this works even after it restarts.
 
@@ -32,7 +32,7 @@ flowchart TB
   bills -->|"note: hold ₦222,500 for January"| debt["Debt agent<br/>what is free for the costliest loan?"]
   bills -->|same note| savings
   debt -->|"note: nothing extra this month"| savings["Savings agent<br/>what can each goal get?"]
-  savings -->|"note: rent gets ₦10,000"| coordinator["Coordinator<br/>funds the month, day by day"]
+  savings -->|"note: rent gets ₦72,500"| coordinator["Coordinator<br/>funds the month, day by day"]
   coordinator --> plan([The plan, and why])
   coordinator --> trace[("Reasoning and plan<br/>conversation, artifact")]
   coordinator -->|month closes| history[("New balances and a summary<br/>memories, promoted")]
@@ -49,7 +49,7 @@ Cylinders are parts of one Meko datapack, and each note is a memory there too: o
 | Adapt to a life event | Session 3: a new job (more pay, a later payday) and a baby on the way. The new pay completes the rent, but it lands two days after the food shopping, so the plan moves the shopping and says why. Newer memories replace older ones by key, and the old ones stay in Meko as history. |
 | Explain with traces | Every plan line lists the memory IDs behind it, and **why?** shows the trail: the paper, each specialist's note, then the coordinator's reasoning. That reasoning is logged with `conversation_add_message` and read back with `conversation_get`, so the panel shows what Meko holds; if Meko doesn't show the entry yet, it says so. When a balance has been updated since, it also quotes what the family first said. The month's plan is stored with `artifact_put`. |
 | What-if planner | Re-plans with a hypothetical fact without remembering it ("What if Tunde gets no design work?"). |
-| The family's own papers | The tenancy agreement, both loan agreements and the school fees schedule (synthetic, in `knowledge/`) are uploaded to the datapack's knowledge base (`knowledgebase_upload_document`, then `knowledgebase_document_status` until indexed). Each is filed by the specialist that owns it, and Meko skips files it already has. They change the plan: December only works because the school's paper allows two halves. **why?** also quotes what they say about deadlines and penalties (`knowledgebase_search`), e.g. rent's ₦90,000 late charge after 15 March. |
+| The family's own papers | The tenancy agreement, both loan agreements and the school fees schedule (synthetic, in `knowledge/`) are uploaded to the datapack's knowledge base (`knowledgebase_upload_document`, then `knowledgebase_document_status` until indexed). Each is filed by the specialist that owns it, and Meko skips files it already has. They change the plan: paying January's school fee whole would leave ₦7,500, under the family's ₦25,000 rule, so December plans on the two halves the school's paper allows. **why?** also quotes what they say about deadlines and penalties (`knowledgebase_search`), e.g. rent's ₦90,000 late charge after 15 March. |
 | Finding gaps | The memory panel can open Meko's self-learning report (`selflearning_status`), which lists the questions recent searches answered poorly. We haven't shown the score improving: a question about how it is worked out is open as [yugabyte/meko#588](https://github.com/yugabyte/meko/issues/588). |
 | One household per visitor | Each visitor gets an id nobody can guess, kept in the page's address (`#h=…`). Every memory carries it. The server holds nothing Meko doesn't, so when the free host stops it, the next visit rebuilds the months and their plans from memory. **Start over** makes a new household and deletes nothing. |
 | Memory carries over 3+ sessions | Closing a month writes the new savings and loan balances back to memory, so the next session starts from them. It assumes the family paid what the plan said; nobody confirms each payment. Closing is safe to repeat: if Meko fails halfway, trying again gives the same balances. The month's summary is promoted (`memory_promote`) into the datapack's knowledge as household history. |
@@ -80,9 +80,10 @@ It also walks the account day by day, so no bill is planned before the money for
 - Money due before next month's pay is held back this month. What's kept carries over, so the buffer is set aside once.
 - If a month is still short, the plan says by how much, on which date, and which pay ends it.
 - A bill moves only if the family said its day can move, and the plan shows the old and new dates.
-- If a family paper allows equal instalments and that makes the month work, the plan suggests asking for them. It pays in parts only after the family says the other side agreed.
+- If nobody has said what is in the account, the plan assumes exactly what the bills before the first pay need, counts it, and asks the family to check. A stated balance replaces it.
+- If paying a bill whole would leave less than the family's buffer, and one of their papers allows equal instalments, the plan suggests asking for them. It pays in parts only after the family says the other side agreed.
 
-`tests/cash-timing.test.ts` checks the demo's figures against sums worked out by hand, and the same rules on 1,200 random months.
+`tests/cash-timing.test.ts` checks the demo's figures against sums worked out by hand, and the same rules on 1,200 random months: every naira is accounted for, and what the messages say matches the sums.
 
 ## Run it
 
