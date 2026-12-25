@@ -6,7 +6,7 @@ An entry for YugabyteDB's **ContextCon** hackathon, theme 05 (Financial Planning
 
 **Live: [payday-planner.onrender.com](https://payday-planner.onrender.com).** No account needed.
 
-![December's plan, with the trail behind one decision: the school's paper, the bills agent's note, the debt agent's note, then the coordinator](docs/screenshot.png)
+![December's plan, with the trail behind one decision: the school's paper, the bills agent's note, the debt agent's note, then the coordinator's logged reasoning](docs/screenshot.png)
 
 *A local copy running on the in-memory stand-in, as its header says. The live site uses Meko.*
 
@@ -15,9 +15,9 @@ An entry for YugabyteDB's **ContextCon** hackathon, theme 05 (Financial Planning
 The host is free and sleeps when idle, so the first load can take up to a minute. After that:
 
 1. **December.** Open the first tab and send the suggested line. The planner stores 13 facts and plans the month. School fees fall due in January before January's pay, so it holds ₦222,500 back and says to ask the school for two halves.
-2. **Click why?** on *FairMoney extra repayment*, which gets ₦0. You see the trail: the school's paper, the bills agent's note, the debt agent reading it and stopping the payment, the decision.
+2. **Click why?** on *FairMoney extra repayment*, which gets ₦0. You see the trail: the school's paper, the bills agent's note, the debt agent reading it and stopping the payment, and the coordinator's reasoning read back from the log.
 3. **January.** Open the second tab. Before you say anything, it recalls the note December left, then the rent and both loans. Send the suggested line: the school agreed, and the bills are covered.
-4. **February.** Open the third tab and send the line. A new job completes the rent. The new pay lands two days late for the food shopping, so the plan moves the shopping and says so.
+4. **February.** Open the third tab and send the line. A new job completes the rent. The new pay lands two days late for the food shopping, so the plan moves the shopping and says so. **why?** on *Rent* quotes what the family first said in December.
 5. **What if** Tunde gets no design work? The answer isn't remembered.
 6. **Reload the page.** Your household comes back. The server keeps nothing that Meko doesn't have, so this works even after it restarts.
 
@@ -47,7 +47,7 @@ Cylinders are parts of one Meko datapack, and each note is a memory there too: o
 | Remember the person | Facts are stored as Meko memories with structured metadata. Each session starts with `context_search`, and the planner answers from memory before anything new is said. |
 | Specialists sharing one context | Bills, debt and savings agents each write the facts they own to one Meko datapack (`memory_add` with their own `agent_id`). They then plan each month through notes in that same memory, and each one reads the notes before it writes its own. In December the bills agent finds the school's instalment rule and asks for ₦222,500 to be held for January; the debt agent reads that and stops an extra loan payment; the savings agent reads it and lowers the rent top-up. A test hides the bills agent's note, and the plan changes. |
 | Adapt to a life event | Session 3: a new job (more pay, a later payday) and a baby on the way. The new pay completes the rent, but it lands two days after the food shopping, so the plan moves the shopping and says why. Newer memories replace older ones by key, and the old ones stay in Meko as history. |
-| Explain with traces | Every plan line lists the memory IDs behind it, and **why?** shows the trail: the paper, each specialist's note, the decision. Each turn is logged with `conversation_add_message` (plan + reasoning), and the month's plan is stored with `artifact_put`. Click **why?** on any line. |
+| Explain with traces | Every plan line lists the memory IDs behind it, and **why?** shows the trail: the paper, each specialist's note, then the coordinator's reasoning. That reasoning is logged with `conversation_add_message` and read back with `conversation_get`, so the panel shows what Meko holds; if Meko doesn't show the entry yet, it says so. When a balance has been updated since, it also quotes what the family first said. The month's plan is stored with `artifact_put`. |
 | What-if planner | Re-plans with a hypothetical fact without remembering it ("What if Tunde gets no design work?"). |
 | The family's own papers | The tenancy agreement, both loan agreements and the school fees schedule (synthetic, in `knowledge/`) are uploaded to the datapack's knowledge base (`knowledgebase_upload_document`, then `knowledgebase_document_status` until indexed). Each is filed by the specialist that owns it, and Meko skips files it already has. They change the plan: December only works because the school's paper allows two halves. **why?** also quotes what they say about deadlines and penalties (`knowledgebase_search`), e.g. rent's ₦90,000 late charge after 15 March. |
 | Finding gaps | The memory panel can open Meko's self-learning report (`selflearning_status`), which lists the questions recent searches answered poorly. We haven't shown the score improving: a question about how it is worked out is open as [yugabyte/meko#588](https://github.com/yugabyte/meko/issues/588). |
@@ -58,7 +58,7 @@ Cylinders are parts of one Meko datapack, and each note is a memory there too: o
 
 | Meko part | Tools | Used for |
 |---|---|---|
-| Conversations | `conversation_create`, `conversation_add_message` | One conversation per monthly session; every turn logged with the plan and the reasoning behind each line (the decision trace). |
+| Conversations | `conversation_create`, `conversation_add_message`, `conversation_get` | One conversation per monthly session; every turn logged with the plan, the reasoning behind each line and the notes it rests on (the decision trace). **why?** reads it back. |
 | Memory, private → shared | `memory_add`, `memory_get_all`, `memory_promote` | Facts written by the owning specialist; closed months promoted into shared knowledge as history. |
 | Knowledge base | `knowledgebase_upload_document`, `knowledgebase_document_status`, `knowledgebase_search` | The household's documents, quoted in explanations. |
 | Search | `context_search` | Finds what the family's first question is about at the start of each session. A bill, goal or loan the question names outright is put first by matching its name in code, because a one-word name can rank low in search. |
@@ -112,6 +112,8 @@ Checked against Meko Cloud in December 2026:
 - Small documents are indexed as one chunk, titled `Section: <first heading>`, and bullet lines can come back run together; the planner splits them back into sentences before quoting.
 - In testing, `context_search` sometimes returned an empty knowledge bucket for a question that `knowledgebase_search` answered from the same document, so explanations use `knowledgebase_search` directly.
 - Search covers the whole datapack, so other households can fill the results. Recall drops anything that isn't this household's, then adds matches by name and by word from its own memory.
+
+From Meko's docs and other teams' notes, not yet checked on Cloud: turns are saved in the background, so the newest can be missing from `conversation_get` for a few seconds, and only the agent that opened a conversation can read it.
 
 ## Layout
 

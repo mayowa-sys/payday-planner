@@ -29,14 +29,18 @@ for (const s of STORY) {
     plan = r.plan;
   }
   if (plan && s.why) {
-    const e = await planner.explain(plan, s.why);
+    const e = await planner.explain(plan, s.why, session);
     if (e) {
       console.log(`Why "${e.line.name}"? ${e.line.why}.`);
       for (const n of e.notes) {
         if (n.paper) console.log(`  · ${n.paper.source}: "${n.paper.says}"`);
         console.log(`  · ${n.agent} [${n.memoryId}]: ${n.text}`);
       }
-      for (const b of e.because) console.log(`  · [${b.memoryId}] ${b.text}`);
+      for (const b of e.because) {
+        console.log(`  · [${b.memoryId}] ${b.text}`);
+        if (b.words) console.log(`    The family's words: "${b.words.said}"`);
+      }
+      if (e.log) console.log(e.log.found ? `  · Read back from the conversation log: ${e.log.text}` : "  · The conversation log doesn't show this entry yet.");
     }
   }
   if (s.whatIf) {

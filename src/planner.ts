@@ -85,9 +85,15 @@ export interface TurnResult {
 export interface Explanation {
   line: PlanLine;
   agent: string;
-  because: { memoryId: string; text: string }[];
+  /**
+   * The facts it rests on. When the planner has updated one since (a balance, after a month
+   * closed), `words` is what the family first said about it.
+   */
+  because: { memoryId: string; text: string; words?: { memoryId: string; month: string; said: string } }[];
   /** The specialists' notes that led here, in the order they were written, with the paper a note relied on. */
   notes: { agent: AgentId; memoryId: string; text: string; paper?: { source: string; says: string } }[];
+  /** The coordinator's reasoning for this line, read back from the conversation in Meko. Not found: Meko doesn't show it yet, or can't be reached. */
+  log?: { found: true; text: string } | { found: false };
   /** What the household's documents in the knowledge base say about this line. */
   documents: { source: string; says: string[] }[];
 }
@@ -259,7 +265,7 @@ export class Planner {
     const requests = stored.filter((s) => s.fact.kind === 'ended' || (s.fact.kind === 'preferences' && s.fact.value.putFirst?.length));
     if (!requests.length) return [];
     const memories = during(await this.memories(), month);
-    const planFrom = (list: Memory[]) => confer(buildProfile(this.household, list), month, this.papers, scratchBoard());
+    const planFrom = (list: Memory[]) => confer(buildProfile(this.household, list), month, this.papers, scratchBoard()).then((r) => r.plan);
     const now = await planFrom(memories);
     const without = await Promise.all(requests.map(({ memoryId }) => planFrom(memories.filter((m) => m.id !== memoryId))));
     return requests.flatMap(({ fact }, i) => {
@@ -385,7 +391,8 @@ export class Planner {
   async planMonth(session: Session, input: string, justStored: string[] = []): Promise<{ plan: Plan; artifact: string }> {
     const working = await this.including(justStored);
     const profile = buildProfile(this.household, during(working, session.month));
-    const plan = await confer(profile, session.month, this.papers, this.board(session, notesFor(working, session.month)));
+    const board = this.board(session, notesFor(working, session.month));
+    const { plan, notes } = await confer(profile, session.month, this.papers, board);
     const artifact = await this.store.putArtifact({
       filename: `plan-${session.month}.json`,
       content: JSON.stringify(plan, null, 2),
@@ -399,17 +406,21 @@ export class Planner {
       input,
       output: summarise(plan, []),
       plan: plan.lines.map((l) => `${l.agent} → ${l.name}: ${naira(l.amount)} of ${naira(l.wanted)}`).join('\n'),
-      reasoning: plan.lines.map((l) => `${l.name}: ${l.why} [memories: ${l.sources.join(', ') || 'default'}]`).join('\n'),
+      reasoning: [
+        ...plan.lines.map((l) => `${logged(l)}${l.why}. [memories: ${l.sources.join(', ') || 'default'}]`),
+        'Notes read:',
+        ...notes.map((n) => `${n.agent} [${n.id}]: ${n.text}`),
+      ].join('\n'),
       metadata: { app: 'payday-planner', month: plan.month, cashIn: plan.cashIn, shortfall: plan.shortfall, artifact },
     });
     return { plan, artifact };
   }
 
-  /** Why a line is in the plan: the facts, the papers and the specialists' notes that led to it. */
-  async explain(plan: Plan, lineName: string): Promise<Explanation | null> {
+  /** Why a line is in the plan: the facts, the papers, the specialists' notes and the logged reasoning, all read from Meko. */
+  async explain(plan: Plan, lineName: string, session?: Session): Promise<Explanation | null> {
     const line = plan.lines.find((l) => l.name.toLowerCase() === lineName.toLowerCase()) ?? plan.lines.find((l) => l.name.toLowerCase().includes(lineName.toLowerCase()));
     if (!line) return null;
-    const working = await this.workingMemory();
+    const [working, log] = await Promise.all([this.workingMemory(), session && this.readLog(session, line)]);
     const byId = new Map(working.map((m) => [m.id, m]));
     const board = new Map(notesFor(working, plan.month).map((n) => [n.id, n]));
     // Follow the notes back: a line rests on a note, which may rest on another agent's.
@@ -432,13 +443,26 @@ export class Planner {
     return {
       line,
       agent: AGENTS[line.agent],
-      because: facts.map((id) => ({ memoryId: id, text: byId.get(id)?.text ?? '(memory not found)' })),
+      because: facts.map((id) => ({ memoryId: id, text: byId.get(id)?.text ?? '(memory not found)', ...firstSaid(working, byId.get(id)) })),
       notes: chain.map((n) => {
         const split = n.data.topic === 'hold' ? n.data.split : undefined;
         return { agent: n.agent, memoryId: n.id, text: n.text, ...(split && { paper: { source: split.source, says: split.says } }) };
       }),
+      ...(log && { log }),
       documents,
     };
+  }
+
+  /** The entry for this decision in the session's log. Meko can take a few seconds to show a turn, so look twice. */
+  private async readLog(session: Session, line: PlanLine): Promise<NonNullable<Explanation['log']>> {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (attempt) await new Promise((r) => setTimeout(r, 700));
+      const turns = await this.store.conversationTurns({ conversationId: session.conversationId, agentId: 'coordinator' }).catch(() => []);
+      // The amounts must match: an earlier turn's entry for this line was another decision.
+      const entry = turns.flatMap((t) => t.reasoning.split('\n')).filter((x) => x.startsWith(logged(line))).at(-1);
+      if (entry) return { found: true, text: entry.slice(line.name.length + 2).replace(/\s*\[memories: [^\]]*\]\s*$/, '') };
+    }
+    return { found: false };
   }
 
   /**
@@ -493,7 +517,7 @@ export class Planner {
       const { text, metadata } = factMemory(fact, 'what-if');
       return { id: `what-if-${i}`, text, agentId: ownerOf(fact), shared: true, metadata } satisfies Memory;
     });
-    const planFrom = (list: Memory[]) => confer(buildProfile(this.household, list), month, this.papers, scratchBoard());
+    const planFrom = (list: Memory[]) => confer(buildProfile(this.household, list), month, this.papers, scratchBoard()).then((r) => r.plan);
     const [before, after] = await Promise.all([planFrom(memories), planFrom([...memories, ...extra])]);
     return { before, after, changes: compare(before, after) };
   }
@@ -501,6 +525,19 @@ export class Planner {
   private stamp(): number {
     return Date.now() * 1000 + (this.seq++ % 1000);
   }
+}
+
+/** How a line's entry in the log begins. */
+const logged = (l: PlanLine) => `${l.name}: ${naira(l.amount)} of ${naira(l.wanted)}. `;
+
+/** What the family said about a fact before a month's close updated it. */
+function firstSaid(working: Memory[], now: Memory | undefined): Pick<Explanation['because'][number], 'words'> {
+  if (now?.metadata?.closes === undefined) return {};
+  const theirs = working.filter((m) => m.metadata?.key === now.metadata!.key && m.metadata?.closes === undefined && Number(m.metadata?.at) < Number(now.metadata!.at)).at(-1);
+  if (!theirs) return {};
+  const before = `${describe(theirs.metadata!.fact as FactValue)} (`; // see factMemory
+  if (!theirs.text.startsWith(before)) return {};
+  return { words: { memoryId: theirs.id, month: String(theirs.metadata!.month), said: theirs.text.slice(before.length, -1) } };
 }
 
 /** Money that leaves the account, as opposed to what is kept in it. */

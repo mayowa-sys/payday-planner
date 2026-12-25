@@ -235,14 +235,14 @@ export function makePlan(profile: Profile, month: string, team: Note[] = []): Pl
 
   const hold = noteOf(team, 'hold');
   if (hold && hold.data.amount > 0) {
-    lines.push({ area: 'hold', agent: 'bills-agent', kind: 'hold', name: `Held for ${monthName(next)}'s bills`, wanted: hold.data.amount, amount: 0, date: dateIn(month, lastPay), why: plain(hold.text), sources: [hold.id] });
+    lines.push({ area: 'hold', agent: 'bills-agent', kind: 'hold', name: `Held for ${monthName(next)}'s bills`, wanted: hold.data.amount, amount: 0, date: dateIn(month, lastPay), why: `The bills agent's note asks for this: ${monthName(next)} has ${naira(hold.data.amount)} due before its pay`, sources: [hold.id] });
   }
   lines.push({ area: 'buffer', agent: 'coordinator', kind: 'buffer', name: BUFFER, wanted: buffer, amount: 0, date: dateIn(month, paydays[0]?.day ?? 28), why: `Keep ${naira(buffer)} untouched for surprises until the next payday. It's kept from month to month, not set aside again each time`, sources: profile.preferences.sources });
 
   const extra = noteOf(team, 'extra');
   const target = extra?.data.lender ? profile.debts.find((d) => d.lender === extra.data.lender) : undefined;
   if (extra && target) {
-    lines.push({ area: 'debt', agent: 'debt-agent', kind: 'extraDebt', name: `${target.lender} extra repayment`, wanted: target.balance - Math.min(target.minPayment, target.balance), amount: 0, date: dateIn(month, lastPay), why: plain(extra.text), sources: [target.source, extra.id] });
+    lines.push({ area: 'debt', agent: 'debt-agent', kind: 'extraDebt', name: `${target.lender} extra repayment`, wanted: target.balance - Math.min(target.minPayment, target.balance), amount: 0, date: dateIn(month, lastPay), why: extra.data.cut > 0 ? `After reading the bills agent's note, the debt agent asked for ${extra.data.amount ? `only ${naira(extra.data.amount)}` : 'nothing'}` : `The debt agent asked for ${naira(extra.data.amount)}: ${target.lender} is the first loan to pay down`, sources: [target.source, extra.id] });
   }
   const goals = noteOf(team, 'goals');
   const asks = goalShares(profile, month);
@@ -333,7 +333,6 @@ function place(start: Naira, paydays: Dated[], all: Commitment[], floor: Naira) 
 }
 
 const offer = (s: Split) => `${s.bill} in ${s.days.length} equal parts, on the ${listed(s.days.map(ordinal))}.${s.condition ? ` ${s.source.replace(/\s*\([^)]*\)$/, '')} says this is accepted if ${s.condition}.` : ''}`;
-const plain = (text: string) => text.replace(/\.$/, '');
 
 /** Ways to close a must-have gap, largest first, each with its amount. */
 function levers(lines: PlanLine[], income: Plan['income'], gap: Naira): string {

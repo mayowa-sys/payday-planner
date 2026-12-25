@@ -23,11 +23,13 @@ export interface Board {
 /** Looks up what the household's papers say about a bill. */
 export type Papers = (billName: string) => Promise<Passage[]>;
 
-export async function confer(profile: Profile, month: string, papers: Papers, board: Board): Promise<Plan> {
+/** The month's plan, and the notes it was made from. */
+export async function confer(profile: Profile, month: string, papers: Papers, board: Board): Promise<{ plan: Plan; notes: Note[] }> {
   await board.write(await billsNote(profile, month, papers));
   await board.write(debtNote(profile, month, await board.read()));
   await board.write(savingsNote(profile, month, await board.read()));
-  return makePlan(profile, month, await board.read());
+  const notes = await board.read();
+  return { plan: makePlan(profile, month, notes), notes };
 }
 
 /** A board that forgets, for "what if" questions. */

@@ -39,6 +39,13 @@ export interface Passage {
   score?: number;
 }
 
+/** One saved exchange, with the reasoning logged beside it. */
+export interface Turn {
+  input: string;
+  output: string;
+  reasoning: string;
+}
+
 export interface Quality {
   /** Percentage of recent searches that found a strong match (null if Meko gave none). */
   pct: number | null;
@@ -60,6 +67,8 @@ export interface ContextStore {
   contextSearch(q: { query: string; agentId: string; conversationId?: string; limit?: number }): Promise<ContextHits>;
   createConversation(c: { agentId: string; sessionId: string; title: string }): Promise<string>;
   addMessage(m: { conversationId: string; agentId: string; input: string; output: string; reasoning?: string; plan?: string; metadata?: Record<string, unknown> }): Promise<void>;
+  /** The turns saved in a conversation, oldest first. Meko saves them in the background, so the newest can be missing for a few seconds. */
+  conversationTurns(q: { conversationId: string; agentId: string }): Promise<Turn[]>;
   putArtifact(a: { filename: string; content: string; contentType: string; agentId: string; conversationId?: string }): Promise<string>;
   trackTokens(t: { conversationId: string; name: string; model: string; inputTokens: number; outputTokens: number }): Promise<void>;
   /** Adds a document to the datapack's knowledge base (chunked and indexed for search). Unchanged files are not sent twice. */
@@ -321,6 +330,18 @@ export class MekoStore implements ContextStore {
     });
   }
 
+  async conversationTurns(q: { conversationId: string; agentId: string }): Promise<Turn[]> {
+    const turns: Turn[] = [];
+    // Only the agent that opened a conversation can read it.
+    for (let page = 0; page < 20; page++) {
+      const out = await this.tool('conversation_get', { conversation_id: q.conversationId, agent_id: q.agentId, include_messages: true, limit: 100, offset: page * 100 });
+      const messages = (out.messages as Obj[] | undefined) ?? [];
+      turns.push(...messages.map((m) => ({ input: String(m.input ?? ''), output: String(m.output ?? ''), reasoning: String(m.reasoning ?? '') })));
+      if (messages.length < 100) break;
+    }
+    return turns;
+  }
+
   async putArtifact(a: { filename: string; content: string; contentType: string; agentId: string; conversationId?: string }): Promise<string> {
     const out = await this.tool('artifact_put', {
       filename: a.filename,
@@ -493,6 +514,10 @@ export class MemoryStore implements ContextStore {
 
   async addMessage(m: { conversationId: string; agentId: string; input: string; output: string; reasoning?: string; plan?: string; metadata?: Obj }): Promise<void> {
     this.conversations.get(m.conversationId)?.messages.push({ agentId: m.agentId, input: m.input, output: m.output, reasoning: m.reasoning, plan: m.plan, metadata: m.metadata });
+  }
+
+  async conversationTurns(q: { conversationId: string }): Promise<Turn[]> {
+    return (this.conversations.get(q.conversationId)?.messages ?? []).map((m) => ({ input: m.input, output: m.output, reasoning: m.reasoning ?? '' }));
   }
 
   async putArtifact(a: { filename: string; content: string }): Promise<string> {

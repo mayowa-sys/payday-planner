@@ -125,7 +125,7 @@ describe('for any household', () => {
       profile.debts = profile.debts.filter((d) => d.balance > 0);
       let covered = false;
       for (const month of ['2027-01', '2027-02', '2027-03']) {
-        const plan = await confer(profile, month, async () => [], scratchBoard());
+        const { plan } = await confer(profile, month, async () => [], scratchBoard());
         const label = `seed ${seed}, ${month}`;
         expect(plan.lines.reduce((s, l) => s + l.amount, 0) + plan.leftover, label).toBe(plan.opening + plan.cashIn);
         const { end, low } = account(plan, plan.opening);

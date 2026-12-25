@@ -7,7 +7,7 @@ import { buildProfile, factMemory, type FactValue, type Profile } from '../src/p
 import { confer, scratchBoard } from '../src/team.js';
 
 /** The team's plan, with no family papers to read. */
-const planFor = (profile: Profile, month: string) => confer(profile, month, async () => [], scratchBoard());
+const planFor = async (profile: Profile, month: string) => (await confer(profile, month, async () => [], scratchBoard())).plan;
 
 async function seeded(extra: FactValue[] = []) {
   const store = new MemoryStore();

@@ -104,7 +104,8 @@ function makeApi(options: AppOptions) {
           return result;
         }
         case '/api/explain': {
-          return planner.explain(planned().plan, String(body.line ?? ''));
+          const { plan, session } = planned();
+          return planner.explain(plan, String(body.line ?? ''), session);
         }
         case '/api/what-if': {
           const facts = (Array.isArray(body.facts) ? body.facts : []).map(checkFact);
